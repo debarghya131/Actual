@@ -17,6 +17,7 @@ type BudgetProgressProps = {
   currentExpenses: number;
   manageHref?: string;
   manageLabel?: string;
+  monthLabel?: string;
 };
 
 export function BudgetProgress({
@@ -24,6 +25,7 @@ export function BudgetProgress({
   currentExpenses,
   manageHref = "/dashboard/budgets",
   manageLabel = "Manage",
+  monthLabel = "Current month",
 }: BudgetProgressProps) {
   const percentUsed = initialBudget
     ? (currentExpenses / initialBudget.amount) * 100
@@ -52,7 +54,7 @@ export function BudgetProgress({
                 </div>
                 <div className="min-w-0">
                   <h3 className="truncate text-xs sm:text-sm font-semibold text-slate-900 leading-tight">
-                    Monthly Budget (All Accounts)
+                    {monthLabel} Budget (All Accounts)
                   </h3>
                   <p className="truncate text-[11px] sm:text-xs text-slate-500 font-medium">
                     {initialBudget

@@ -2,13 +2,30 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import dynamic from "next/dynamic";
 import { LazyMotion, domAnimation, m } from "framer-motion";
 import { CreditCard, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { showDemoModeToast } from "@/lib/demo-mode";
-import { AddTransactionForm } from "./transaction-form";
+
+const AddTransactionForm = dynamic(
+  () => import("./transaction-form").then((mod) => mod.AddTransactionForm),
+  {
+    loading: () => (
+      <div className="space-y-4 py-4">
+        <div className="h-10 w-full animate-pulse rounded-xl bg-violet-100/70" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="h-10 w-full animate-pulse rounded-xl bg-violet-100/70" />
+          <div className="h-10 w-full animate-pulse rounded-xl bg-violet-100/70" />
+        </div>
+        <div className="h-10 w-full animate-pulse rounded-xl bg-violet-100/70" />
+        <div className="h-10 w-full animate-pulse rounded-xl bg-violet-100/70" />
+      </div>
+    ),
+  }
+);
 
 type AccountOption = {
   id: string;

@@ -36,6 +36,7 @@ export default function DemoTransactionCreatePage() {
           <TransactionTable
             transactions={demoTransactions}
             accounts={accounts}
+            categories={demoCategories}
             demoMode
             basePath="/demo/dashboard"
           />

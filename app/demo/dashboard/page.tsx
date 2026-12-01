@@ -39,6 +39,7 @@ export default function DemoDashboardPage() {
         currentExpenses={currentExpenses}
         manageHref="/demo/dashboard/budgets"
         manageLabel="Preview"
+        monthLabel="December 2026"
       />
 
       <DashboardOverview

@@ -6,6 +6,7 @@ import {
   getDemoDashboardPreferences,
   getDemoTransactions,
 } from "@/lib/demo-data";
+import { summarizeMonthlyCategorySpending } from "@/lib/budget-summary";
 
 export default function DemoBudgetsPage() {
   const currentMonth = DEMO_REFERENCE_DATE;
@@ -50,7 +51,7 @@ export default function DemoBudgetsPage() {
             category: category.name,
             color: category.color,
           }))}
-        completedTransactions={demoTransactions}
+        monthlyCategorySpending={summarizeMonthlyCategorySpending(demoTransactions)}
         initialPreferences={demoDashboardPreferences}
         referenceDate={DEMO_REFERENCE_DATE.toISOString()}
         demoMode

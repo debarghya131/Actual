@@ -22,10 +22,28 @@ model User {
   accounts             Account[]
   budgets              Budget[]
   dashboardPreferences DashboardPreferences?
+  userCategories       UserCategory[]
+  monthlyReportInsights MonthlyReportInsight[]
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
   @@map("users")
+}
+
+model MonthlyReportInsight {
+  id          String   @id @default(uuid())
+  userId      String   @map("user_id")
+  scopeId     String   @default("all") @map("scope_id")
+  monthKey    String   @map("month_key")
+  fingerprint String
+  summary     String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, scopeId, monthKey])
+  @@index([userId, monthKey])
+  @@map("monthly_report_insights")
 }
 
 model Account {
@@ -68,6 +86,8 @@ model Transaction {
   @@index([userId])
   @@index([accountId])
   @@index([userId, status, date])
+  @@index([userId, date])
+  @@index([userId, accountId, date])
   @@index([isRecurring, status, nextRecurringDate])
   @@map("transactions")
 }
@@ -92,10 +112,27 @@ model DashboardPreferences {
   savingsGoalTargets        Json     @map("savings_goal_targets")
   categoryTargetsByMonth    Json     @map("category_targets_by_month")
   visibleCategoryIdsByMonth Json     @map("visible_category_ids_by_month")
+  budgetSettings            Json     @default("{}") @map("budget_settings")
   createdAt                 DateTime @default(now()) @map("created_at")
   updatedAt                 DateTime @updatedAt @map("updated_at")
 
   @@map("dashboard_preferences")
+}
+
+model UserCategory {
+  id        String          @id @default(uuid())
+  slug      String
+  name      String
+  type      TransactionType
+  color     String          @default("#7c3aed")
+  userId    String          @map("user_id")
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+
+  @@unique([userId, type, slug])
+  @@index([userId])
+  @@map("user_categories")
 }
 
 model SiteMetric {

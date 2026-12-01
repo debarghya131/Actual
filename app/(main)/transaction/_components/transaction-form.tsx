@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CalendarIcon, Loader2 } from "lucide-react";
+import { CalendarIcon, Check, Loader2, Plus, X } from "lucide-react";
 import { format } from "date-fns";
 import { useRouter, useSearchParams } from "next/navigation";
 import useFetch from "@/hooks/use-fetch";
@@ -30,6 +30,8 @@ import { CreateAccountDrawer } from "@/components/create-account-drawer";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
 import { createTransaction, updateTransaction } from "@/app/actions/transaction";
+import { createUserCategory } from "@/app/actions/category";
+import { formatCategoryName, slugifyCategoryName } from "@/lib/categories";
 import { transactionSchema } from "@/app/lib/schema";
 import { ReceiptScanner } from "./recipt-scanner";
 
@@ -93,6 +95,7 @@ export function AddTransactionForm({
   const router = useRouter();
   const searchParams = useSearchParams();
   const editId = searchParams.get("edit");
+  const initialType = searchParams.get("type") === "INCOME" ? "INCOME" : "EXPENSE";
 
   const {
     register,
@@ -119,7 +122,7 @@ export function AddTransactionForm({
             }),
           }
         : {
-            type: "EXPENSE",
+            type: initialType,
             amount: "",
             description: "",
             accountId: accounts.find((ac) => ac.isDefault)?.id,
@@ -218,16 +221,115 @@ export function AddTransactionForm({
   }, [createTransactionError, editMode, updateTransactionError, withDemoModeHint]);
 
   const type = useWatch({ control, name: "type" });
+  const amount = useWatch({ control, name: "amount" });
   const accountId = useWatch({ control, name: "accountId" });
   const isRecurring = useWatch({ control, name: "isRecurring" });
   const date = useWatch({ control, name: "date" });
   const category = useWatch({ control, name: "category" });
   const recurringInterval = useWatch({ control, name: "recurringInterval" });
+  const selectedAccount = accounts.find((account) => account.id === accountId);
+  const numericAmount = Number(amount || 0);
+  const wouldOverdraw =
+    type === "EXPENSE" &&
+    Number.isFinite(numericAmount) &&
+    numericAmount > Number(selectedAccount?.balance ?? 0);
+  const recurringPreview = getRecurringPreview(date, recurringInterval);
+
+  const [customCategories, setCustomCategories] = useState<CategoryOption[]>(() => {
+    if (
+      editMode &&
+      initialData?.category &&
+      !categories.some((item) => item.id === initialData.category)
+    ) {
+      return [
+        {
+          id: initialData.category,
+          name: formatCategoryName(initialData.category) || initialData.category,
+          type: initialData.type,
+        },
+      ];
+    }
+    return [];
+  });
+  const [isAddingCustomCategory, setIsAddingCustomCategory] = useState(false);
+  const [customCategoryName, setCustomCategoryName] = useState("");
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
+
+  const allCategories = useMemo(
+    () => [...categories, ...customCategories],
+    [categories, customCategories]
+  );
 
   const filteredCategories = useMemo(
-    () => categories.filter((category) => category.type === type),
-    [categories, type]
+    () => allCategories.filter((item) => item.type === type),
+    [allCategories, type]
   );
+
+  const handleAddCustomCategory = async () => {
+    const trimmed = customCategoryName.trim().replace(/\s+/g, " ");
+    if (!trimmed || isSavingCategory) {
+      return;
+    }
+
+    const categoryId = slugifyCategoryName(trimmed);
+    const existing = filteredCategories.find(
+      (item) =>
+        item.id.toLowerCase() === categoryId ||
+        item.name.toLowerCase() === trimmed.toLowerCase()
+    );
+
+    if (existing) {
+      setValue("category", existing.id, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+      setCustomCategoryName("");
+      setIsAddingCustomCategory(false);
+      return;
+    }
+
+    if (demoMode) {
+      toast.info("Demo mode is read-only");
+      return;
+    }
+
+    setIsSavingCategory(true);
+    try {
+      const result = await createUserCategory({
+        name: trimmed,
+        type,
+      });
+
+      if (!result.success || !result.data) {
+        toast.error(result.error || "Failed to save custom category");
+        return;
+      }
+
+      const savedCategory: CategoryOption = {
+        id: result.data.id,
+        name: result.data.name,
+        type: result.data.type,
+      };
+
+      setCustomCategories((prev) =>
+        prev.some(
+          (item) => item.id === savedCategory.id && item.type === savedCategory.type
+        )
+          ? prev
+          : [...prev, savedCategory]
+      );
+      setValue("category", savedCategory.id, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+      setCustomCategoryName("");
+      setIsAddingCustomCategory(false);
+      toast.success(`Added category "${savedCategory.name}"`);
+      router.refresh();
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -296,6 +398,11 @@ export function AddTransactionForm({
           {errors.amount && (
             <p className="text-sm text-red-500">{errors.amount.message}</p>
           )}
+          {wouldOverdraw ? (
+            <p className="text-xs leading-5 text-amber-700">
+              This expense exceeds the selected account balance. You can still save it if overdraft tracking is intentional.
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-2">
@@ -339,28 +446,94 @@ export function AddTransactionForm({
 
       {/* Category */}
       <div className="space-y-2">
-        <label className="text-sm font-medium">Category</label>
-        <Select
-          onValueChange={(value) =>
-            setValue("category", value, {
-              shouldDirty: true,
-              shouldValidate: true,
-            })
-          }
-          value={category}
-          disabled={demoMode}
-        >
-          <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
-            <SelectValue placeholder="Select category" />
-          </SelectTrigger>
-          <SelectContent>
-            {filteredCategories.map((category) => (
-              <SelectItem key={category.id} value={category.id}>
-                {category.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-sm font-medium">Category</label>
+          {!demoMode && !isAddingCustomCategory ? (
+            <button
+              type="button"
+              onClick={() => setIsAddingCustomCategory(true)}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-violet-700 transition hover:bg-violet-50 hover:text-violet-900"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Custom
+            </button>
+          ) : null}
+        </div>
+        {isAddingCustomCategory ? (
+          <div className="flex items-center gap-2">
+            <Input
+              value={customCategoryName}
+              onChange={(e) => setCustomCategoryName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleAddCustomCategory();
+                } else if (e.key === "Escape") {
+                  setCustomCategoryName("");
+                  setIsAddingCustomCategory(false);
+                }
+              }}
+              placeholder="Enter custom category name"
+              className="min-h-12 flex-1 rounded-xl border-violet-200 sm:min-h-10"
+              disabled={isSavingCategory}
+              autoFocus
+            />
+            <Button
+              type="button"
+              size="icon"
+              onClick={handleAddCustomCategory}
+              disabled={!customCategoryName.trim() || isSavingCategory}
+              className="h-10 w-10 shrink-0 rounded-xl bg-violet-700 text-white hover:bg-violet-800 disabled:bg-violet-300"
+              aria-label="Save custom category"
+            >
+              {isSavingCategory ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Check className="h-4 w-4" />
+              )}
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              disabled={isSavingCategory}
+              onClick={() => {
+                setCustomCategoryName("");
+                setIsAddingCustomCategory(false);
+              }}
+              className="h-10 w-10 shrink-0 rounded-xl text-slate-500 hover:bg-violet-50 hover:text-slate-900"
+              aria-label="Cancel custom category"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        ) : (
+          <Select
+            onValueChange={(value) =>
+              setValue("category", value, {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }
+            value={category}
+            disabled={demoMode}
+          >
+            <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
+              <SelectValue placeholder="Select category" />
+            </SelectTrigger>
+            <SelectContent
+              position="popper"
+              sideOffset={6}
+              className="max-h-56 w-[var(--radix-select-trigger-width)] rounded-xl border border-violet-100 shadow-lg"
+            >
+              {filteredCategories.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         {errors.category && (
           <p className="text-sm text-red-500">{errors.category.message}</p>
         )}
@@ -489,6 +662,11 @@ export function AddTransactionForm({
               {errors.recurringInterval.message}
             </p>
           )}
+          {recurringPreview ? (
+            <p className="rounded-lg border border-violet-100 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+              Next scheduled transaction: <span className="font-semibold">{format(recurringPreview, "PPP")}</span>
+            </p>
+          ) : null}
         </div>
       )}
 
@@ -542,4 +720,18 @@ function normalizeScannedCategory(
   });
 
   return match?.id ?? "other-expense";
+}
+
+function getRecurringPreview(
+  date: Date | undefined,
+  interval: TransactionFormValues["recurringInterval"],
+) {
+  if (!date || !interval) return null;
+
+  const next = new Date(date);
+  if (interval === "DAILY") next.setDate(next.getDate() + 1);
+  if (interval === "WEEKLY") next.setDate(next.getDate() + 7);
+  if (interval === "MONTHLY") next.setMonth(next.getMonth() + 1);
+  if (interval === "YEARLY") next.setFullYear(next.getFullYear() + 1);
+  return next;
 }

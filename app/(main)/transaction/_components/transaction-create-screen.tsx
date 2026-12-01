@@ -1,9 +1,10 @@
 import { notFound, redirect } from "next/navigation";
 
 import { TransactionTable } from "@/app/(main)/account/_components/transaction-table";
-import { defaultCategories } from "@/data/categories";
+import { mergeCategoriesWithDefaults } from "@/lib/categories";
 import { checkUser } from "@/lib/checkUser";
 import { formatCurrency } from "@/lib/currency";
+import { getCachedUserAccounts } from "@/lib/dashboard-data";
 import { db } from "@/lib/prisma";
 import { TransactionFormDialog } from "./transaction-form-dialog";
 
@@ -30,35 +31,44 @@ export async function TransactionCreateScreen({
 
   const { edit } = await searchParams;
 
-  const [rawAccounts, rawTransactions, transactionToEdit] = await Promise.all([
-    db.account.findMany({
-      where: { userId: user.id },
-      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-    }),
+  const [accounts, rawTransactions, userCategories] = await Promise.all([
+    getCachedUserAccounts(user.id),
     db.transaction.findMany({
       where: { userId: user.id },
       orderBy: { date: "desc" },
+      select: {
+        id: true,
+        accountId: true,
+        type: true,
+        amount: true,
+        description: true,
+        date: true,
+        category: true,
+        isRecurring: true,
+        recurringInterval: true,
+        nextRecurringDate: true,
+        status: true,
+      },
     }),
-    edit
-      ? db.transaction.findFirst({
-          where: {
-            id: edit,
-            userId: user.id,
-          },
-        })
-      : null,
+    db.userCategory.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "asc" },
+      select: {
+        slug: true,
+        name: true,
+        type: true,
+        color: true,
+      },
+    }),
   ]);
+
+  const transactionToEdit = edit
+    ? rawTransactions.find((transaction) => transaction.id === edit) ?? null
+    : null;
 
   if (edit && !transactionToEdit) {
     notFound();
   }
-
-  const accounts = rawAccounts.map((account) => ({
-    id: account.id,
-    name: account.name,
-    balance: Number(account.balance),
-    isDefault: account.isDefault,
-  }));
 
   const transactions = rawTransactions.map((transaction) => ({
     id: transaction.id,
@@ -71,12 +81,13 @@ export async function TransactionCreateScreen({
     isRecurring: transaction.isRecurring,
     recurringInterval: transaction.recurringInterval,
     nextRecurringDate: transaction.nextRecurringDate?.toISOString() ?? null,
+    status: transaction.status,
   }));
 
-  const categories = defaultCategories.map((category) => ({
+  const categories = mergeCategoriesWithDefaults(userCategories).map((category) => ({
     id: category.id,
     name: category.name,
-    type: category.type as "INCOME" | "EXPENSE",
+    type: category.type,
   }));
 
   const initialData = transactionToEdit
@@ -139,7 +150,11 @@ export async function TransactionCreateScreen({
             </div>
           ) : null}
 
-          <TransactionTable transactions={transactions} accounts={accounts} />
+          <TransactionTable
+            transactions={transactions}
+            accounts={accounts}
+            categories={categories}
+          />
         </section>
       </div>
     </section>

@@ -1,40 +1,35 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import Image from "next/image";
-import { LazyMotion, domAnimation, m } from "framer-motion";
-import { FileText, Layers, List, Sparkles } from "lucide-react";
+import { Download, FileText, Layers, List, Printer, Sparkles } from "lucide-react";
 
+import { generateMonthlyReportInsight, getReportsForAccount } from "@/app/actions/reports";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import useFetch from "@/hooks/use-fetch";
 import { formatCurrency } from "@/lib/currency";
+import type { MonthlyReportItem } from "@/lib/reports";
 import { cn } from "@/lib/utils";
-
-type MonthlyCategoryStat = {
-  category: string;
-  amount: number;
-};
-
-type MonthlyReportItem = {
-  monthKey: string;
-  monthLabel: string;
-  totalIncome: number;
-  totalExpenses: number;
-  transactionCount: number;
-  categories: MonthlyCategoryStat[];
-};
 
 type MonthlyReportsViewerProps = {
   reports: MonthlyReportItem[];
+  accounts: Array<{ id: string; name: string }>;
+  demoMode?: boolean;
 };
 
-export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerProps) {
-  const [selectedMonthKey, setSelectedMonthKey] = useState(reports[0]?.monthKey ?? "");
+export default function MonthlyReportsViewer({ reports: initialReports, accounts, demoMode = false }: MonthlyReportsViewerProps) {
+  const [reports, setReports] = useState(initialReports);
+  const [selectedMonthKey, setSelectedMonthKey] = useState(initialReports[0]?.monthKey ?? "");
+  const [accountId, setAccountId] = useState("all");
+  const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [mobileSection, setMobileSection] = useState<"months" | "report" | "summary">("months");
+  const { loading: isLoadingReports, fn: fetchReports } = useFetch(getReportsForAccount);
+  const { loading: isGeneratingInsight, fn: generateInsight } = useFetch(generateMonthlyReportInsight);
 
-  const selectedReport = useMemo(
-    () => reports.find((report) => report.monthKey === selectedMonthKey) ?? reports[0],
-    [reports, selectedMonthKey]
-  );
+  const selectedReport =
+    reports.find((report) => report.monthKey === selectedMonthKey) ?? reports[0];
 
   if (reports.length === 0) {
     return (
@@ -51,6 +46,14 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
   }
 
   const net = selectedReport.totalIncome - selectedReport.totalExpenses;
+  const selectedIndex = reports.findIndex((report) => report.monthKey === selectedReport.monthKey);
+  const previousReport = reports[selectedIndex + 1];
+  const expenseChange = previousReport
+    ? selectedReport.totalExpenses - previousReport.totalExpenses
+    : null;
+  const budgetVariance = selectedReport.budgetTarget === null
+    ? null
+    : selectedReport.budgetTarget - selectedReport.totalExpenses;
   const maxCategoryAmount = Math.max(...selectedReport.categories.map((c) => c.amount), 1);
   const topCategory = selectedReport.categories[0];
   const summaryLines = [
@@ -71,18 +74,48 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
     },
     {
       title: "Activity Volume",
-      text: `${selectedReport.transactionCount} transactions were tracked and analyzed across your accounts.`,
+      text: `${selectedReport.transactionCount} ${selectedReport.transactionCount === 1 ? "transaction was" : "transactions were"} tracked and analyzed across your accounts.`,
       positive: true,
     },
   ];
 
+  const handleAccountChange = async (nextAccountId: string) => {
+    setAccountId(nextAccountId);
+    setAiSummary(null);
+    try {
+      const nextReports = await fetchReports(nextAccountId);
+      setReports(nextReports);
+      setSelectedMonthKey(nextReports[0]?.monthKey ?? "");
+    } catch {
+      // The current reports remain visible if a filter refresh fails.
+    }
+  };
+
+  const downloadCsv = () => {
+    const rows = [
+      ["Month", "Income", "Expenses", "Net", "Budget", "Budget variance", "Transactions"],
+      ...reports.map((report) => [
+        report.monthLabel,
+        report.totalIncome.toFixed(2),
+        report.totalExpenses.toFixed(2),
+        (report.totalIncome - report.totalExpenses).toFixed(2),
+        report.budgetTarget?.toFixed(2) ?? "",
+        report.budgetTarget === null ? "" : (report.budgetTarget - report.totalExpenses).toFixed(2),
+        String(report.transactionCount),
+      ]),
+    ];
+    const csv = rows.map((row) => row.map((value) => `"${value.replaceAll('"', '""')}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `actual-reports-${accountId}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
-    <LazyMotion features={domAnimation}>
-      <m.div
+      <div
         className="flex flex-1 flex-col min-w-0 min-h-0 lg:h-full lg:min-h-0 xl:grid xl:grid-cols-3 xl:items-stretch gap-3.5 sm:gap-4 md:gap-5"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
       >
         {/* Mobile Section Tabs */}
         <div className="col-span-full grid grid-cols-3 gap-1 rounded-2xl border border-violet-100 bg-white/90 p-1 shadow-2xs xl:hidden shrink-0">
@@ -110,13 +143,11 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
         </div>
 
         {/* Card 1: Month List */}
-        <m.div
+        <div
           className={cn(
             "flex min-w-0 flex-col xl:h-full xl:min-h-0",
             mobileSection === "months" ? "flex" : "hidden xl:flex"
           )}
-          whileHover={{ y: -2 }}
-          transition={{ duration: 0.18, ease: "easeOut" }}
         >
           <Card className="flex flex-1 min-h-0 flex-col overflow-hidden border border-violet-100/90 bg-white/95 shadow-[0_16px_40px_-24px_rgba(109,40,217,0.18)] backdrop-blur-md rounded-2xl sm:rounded-3xl transition duration-300 hover:border-violet-200">
             <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50/90 px-3.5 py-3 sm:px-4 sm:py-3.5 shrink-0 space-y-0">
@@ -129,11 +160,29 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
                     Monthly Reports
                   </CardTitle>
                   <p className="text-[10px] text-slate-400 font-medium">
-                    {reports.length} statements generated
+                    {reports.length} {reports.length === 1 ? "statement" : "statements"} generated
                   </p>
                 </div>
               </div>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" variant="ghost" size="icon-sm" onClick={downloadCsv} aria-label="Download reports CSV">
+                  <Download className="h-3.5 w-3.5" />
+                </Button>
+                <Button type="button" variant="ghost" size="icon-sm" onClick={() => window.print()} aria-label="Print or save reports as PDF">
+                  <Printer className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </CardHeader>
+
+            <div className="border-b border-violet-50 px-3.5 py-2 sm:px-4">
+              {!demoMode ? <Select value={accountId} onValueChange={handleAccountChange} disabled={isLoadingReports}>
+                <SelectTrigger className="h-8 w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Accounts</SelectItem>
+                  {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}
+                </SelectContent>
+              </Select> : null}
+            </div>
 
             <CardContent className="flex flex-1 min-h-0 flex-col overflow-hidden p-2.5 sm:p-3">
               <div className="flex-1 min-h-0 space-y-2 overflow-y-auto pr-1 sm:pr-2 modern-scrollbar max-h-[380px] xl:max-h-none">
@@ -162,23 +211,21 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 font-medium">
                       <span>{formatCurrency(report.totalExpenses)} spent</span>
-                      <span>{report.transactionCount} txns</span>
+                      <span>{report.transactionCount} {report.transactionCount === 1 ? "txn" : "txns"}</span>
                     </div>
                   </button>
                 ))}
               </div>
             </CardContent>
           </Card>
-        </m.div>
+        </div>
 
         {/* Card 2: Report Details */}
-        <m.div
+        <div
           className={cn(
             "flex min-w-0 flex-col xl:h-full xl:min-h-0",
             mobileSection === "report" ? "flex" : "hidden xl:flex"
           )}
-          whileHover={{ y: -2 }}
-          transition={{ duration: 0.18, ease: "easeOut" }}
         >
           <Card className="flex flex-1 min-h-0 flex-col overflow-hidden border border-violet-100/90 bg-white/95 shadow-[0_16px_40px_-24px_rgba(109,40,217,0.18)] backdrop-blur-md rounded-2xl sm:rounded-3xl transition duration-300 hover:border-violet-200">
             <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50/90 px-3.5 py-3 sm:px-4 sm:py-3.5 shrink-0 space-y-0">
@@ -206,6 +253,19 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
                   label="Net"
                   value={formatCurrency(net)}
                   valueClassName={net < 0 ? "text-rose-500" : "text-emerald-600"}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 shrink-0">
+                <StatTile
+                  label={selectedReport.budgetTarget === null ? "Budget" : budgetVariance !== null && budgetVariance >= 0 ? "Under Budget" : "Over Budget"}
+                  value={selectedReport.budgetTarget === null ? "Not set" : formatCurrency(Math.abs(budgetVariance ?? 0))}
+                  valueClassName={budgetVariance !== null && budgetVariance < 0 ? "text-rose-500" : "text-emerald-600"}
+                />
+                <StatTile
+                  label="Vs Previous Month"
+                  value={expenseChange === null ? "—" : `${expenseChange >= 0 ? "+" : "−"}${formatCurrency(Math.abs(expenseChange))}`}
+                  valueClassName={expenseChange !== null && expenseChange > 0 ? "text-rose-500" : "text-emerald-600"}
                 />
               </div>
 
@@ -256,16 +316,14 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
               </div>
             </CardContent>
           </Card>
-        </m.div>
+        </div>
 
         {/* Card 3: AI Summary */}
-        <m.div
+        <div
           className={cn(
             "flex min-w-0 flex-col xl:h-full xl:min-h-0",
             mobileSection === "summary" ? "flex" : "hidden xl:flex"
           )}
-          whileHover={{ y: -2 }}
-          transition={{ duration: 0.18, ease: "easeOut" }}
         >
           <Card className="flex flex-1 min-h-0 flex-col overflow-hidden border border-violet-100/90 bg-white/95 shadow-[0_16px_40px_-24px_rgba(109,40,217,0.18)] backdrop-blur-md rounded-2xl sm:rounded-3xl transition duration-300 hover:border-violet-200">
             <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50/90 px-3.5 py-3 sm:px-4 sm:py-3.5 shrink-0 space-y-0">
@@ -282,6 +340,19 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
                   </p>
                 </div>
               </div>
+              {!demoMode ? <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isGeneratingInsight}
+                onClick={async () => {
+                  const result = await generateInsight({ monthKey: selectedReport.monthKey, accountId });
+                  setAiSummary(result.summary);
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {isGeneratingInsight ? "Generating" : aiSummary ? "Refresh" : "Generate"}
+              </Button> : null}
             </CardHeader>
 
             <CardContent className="flex flex-1 min-h-0 flex-col p-2.5 sm:p-3.5 overflow-y-auto modern-scrollbar gap-2.5 sm:gap-3">
@@ -307,6 +378,12 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
 
               {/* Summary Takeaway Cards */}
               <div className="space-y-2 flex-1">
+                {aiSummary ? (
+                  <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-2.5 sm:p-3 shadow-2xs space-y-1">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Gemini insight</p>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">{aiSummary}</p>
+                  </div>
+                ) : null}
                 {summaryLines.map((item, index) => (
                   <div
                     key={index}
@@ -323,9 +400,8 @@ export default function MonthlyReportsViewer({ reports }: MonthlyReportsViewerPr
               </div>
             </CardContent>
           </Card>
-        </m.div>
-      </m.div>
-    </LazyMotion>
+        </div>
+      </div>
   );
 }
 

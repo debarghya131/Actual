@@ -4,6 +4,7 @@ import { auth } from "@clerk/nextjs/server";
 import { db } from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { enforceRateLimit } from "@/lib/arcjet";
+import { mergeCategoriesWithDefaults } from "@/lib/categories";
 import type { Prisma } from "@/lib/generated/prisma/client";
 
 type RecurringInterval = "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
@@ -48,6 +49,14 @@ function normalizeTransactionInput(data: TransactionInput) {
 
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error("Amount must be greater than 0");
+  }
+
+  if (!(data.date instanceof Date) || Number.isNaN(data.date.getTime())) {
+    throw new Error("A valid transaction date is required");
+  }
+
+  if (data.date.getTime() > Date.now() + 60_000) {
+    throw new Error("Transactions cannot be dated in the future");
   }
 
   if (!category) {
@@ -259,6 +268,80 @@ export async function updateTransaction(id: string, data: TransactionInput) {
     return { success: true, data: serializeAmount(transaction) };
   } catch (error) {
     throw new Error(getErrorMessage(error));
+  }
+}
+
+export async function bulkUpdateTransactionCategory(
+  transactionIds: string[],
+  category: string,
+) {
+  try {
+    const { userId } = await auth();
+    if (!userId) throw new Error("Unauthorized");
+
+    const ids = [...new Set(transactionIds.filter((id) => typeof id === "string"))];
+    const normalizedCategory = category.trim();
+
+    if (ids.length === 0 || ids.length > 100) {
+      throw new Error("Select between 1 and 100 transactions");
+    }
+
+    if (!normalizedCategory || normalizedCategory.length > 64) {
+      throw new Error("Choose a valid category");
+    }
+
+    await enforceRateLimit("bulkUpdateTransactions", userId);
+
+    const user = await db.user.findUnique({ where: { clerkUserId: userId } });
+    if (!user) throw new Error("User not found");
+
+    const transactions = await db.transaction.findMany({
+      where: { id: { in: ids }, userId: user.id },
+      select: { id: true, accountId: true, type: true },
+    });
+
+    if (transactions.length !== ids.length) {
+      throw new Error("One or more transactions could not be updated");
+    }
+
+    const transactionType = transactions[0]?.type;
+    if (!transactionType || transactions.some((transaction) => transaction.type !== transactionType)) {
+      throw new Error("Select transactions of the same type to recategorize them together");
+    }
+
+    const userCategories = await db.userCategory.findMany({
+      where: { userId: user.id },
+      select: { slug: true, name: true, type: true, color: true },
+    });
+    const categoryIsAllowed = mergeCategoriesWithDefaults(userCategories).some(
+      (option) =>
+        option.type === transactionType &&
+        option.id.toLowerCase() === normalizedCategory.toLowerCase(),
+    );
+
+    if (!categoryIsAllowed) {
+      throw new Error("Choose a category that matches the selected transaction type");
+    }
+
+    await db.transaction.updateMany({
+      where: { id: { in: ids }, userId: user.id },
+      data: { category: normalizedCategory },
+    });
+
+    revalidatePath("/dashboard");
+    revalidatePath("/transaction");
+    revalidatePath("/transaction/create");
+    revalidatePath("/dashboard/transaction/create");
+    for (const accountId of new Set(transactions.map((transaction) => transaction.accountId))) {
+      revalidatePath(`/account/${accountId}`);
+    }
+
+    return { success: true, updatedCount: transactions.length };
+  } catch (error) {
+    return {
+      success: false,
+      error: getErrorMessage(error),
+    };
   }
 }
 

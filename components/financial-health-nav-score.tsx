@@ -21,6 +21,10 @@ type ScorePart = {
 type FinancialHealthResponse = {
   score: number | null;
   isReady: boolean;
+  activity: {
+    completedTransactions: number;
+    requiredTransactions: number;
+  };
   status: {
     label: string;
     className: string;
@@ -43,7 +47,8 @@ export default function FinancialHealthNavScore({
         const response = await fetch(
           demoMode ? "/api/financial-health?demo=1" : "/api/financial-health",
           {
-          credentials: "same-origin",
+            credentials: "same-origin",
+            cache: "no-store",
           },
         );
 
@@ -90,8 +95,14 @@ export default function FinancialHealthNavScore({
             <span className="text-violet-950/50">/100</span>
           </button>
         </TooltipTrigger>
-        <TooltipContent side="bottom" sideOffset={12} className="max-h-[calc(100dvh-5rem)] max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-3xl p-0">
-          <div className="w-[min(320px,calc(100vw-1.5rem))] rounded-[24px] border border-violet-200/70 bg-white p-4 text-center shadow-[0_22px_60px_-34px_rgba(91,33,182,0.24)] sm:p-6">
+        <TooltipContent
+          side="bottom"
+          align="end"
+          sideOffset={10}
+          collisionPadding={16}
+          className="z-[60] max-h-[calc(100dvh-6rem)] !w-[calc(100vw-2rem)] !max-w-[320px] overflow-y-auto overscroll-contain rounded-3xl p-0 [&>svg]:hidden sm:[&>svg]:block sm:[&>svg]:!bg-white sm:[&>svg]:!fill-white"
+        >
+          <div className="w-full rounded-[24px] border border-violet-200/70 bg-white p-4 text-center shadow-[0_22px_60px_-34px_rgba(91,33,182,0.24)] sm:p-6">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
               <HeartPulse className="h-7 w-7" />
             </div>
@@ -153,9 +164,7 @@ export default function FinancialHealthNavScore({
                     Score unavailable for now
                   </p>
                   <p className="text-xs leading-5 text-violet-950/65">
-                    We need some completed monthly activity before Kubera can
-                    judge savings, spending control, recurring pressure, and
-                    balance coverage fairly.
+                    {data.activity.completedTransactions} of {data.activity.requiredTransactions} completed transactions recorded this month. Kubera needs a small monthly sample to judge savings, spending control, recurring pressure, and balance coverage fairly.
                   </p>
                 </div>
               )}

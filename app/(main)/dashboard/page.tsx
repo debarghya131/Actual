@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 
 import DashboardOverviewClient from "./_components/dashboard-overview-client";
 import { checkUser } from "@/lib/checkUser";
+import { getCachedUserAccounts } from "@/lib/dashboard-data";
 import {
   EMPTY_DASHBOARD_PREFERENCES,
   getDashboardPreferences,
@@ -15,28 +16,44 @@ export default async function DashboardPage() {
     redirect("/sign-in");
   }
 
-  const [rawAccounts, rawTransactions, rawBudget, dashboardPreferences] = await Promise.all([
-    db.account.findMany({
-      where: { userId: user.id },
-      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-    }),
+  const now = new Date();
+  const dashboardWindowStart = new Date(now.getFullYear(), now.getMonth() - 11, 1);
+
+  const [accounts, rawTransactions, rawBudget, dashboardPreferences] = await Promise.all([
+    getCachedUserAccounts(user.id),
     db.transaction.findMany({
-      where: { userId: user.id },
+      where: {
+        userId: user.id,
+        status: "COMPLETED",
+        OR: [
+          { date: { gte: dashboardWindowStart } },
+          { isRecurring: true },
+        ],
+      },
       orderBy: { date: "desc" },
+      select: {
+        id: true,
+        accountId: true,
+        type: true,
+        amount: true,
+        description: true,
+        date: true,
+        category: true,
+        status: true,
+        isRecurring: true,
+        recurringInterval: true,
+        nextRecurringDate: true,
+      },
     }),
     db.budget.findUnique({
       where: { userId: user.id },
+      select: {
+        id: true,
+        amount: true,
+      },
     }),
     getDashboardPreferences(user.id),
   ]);
-
-  const accounts = rawAccounts.map((account) => ({
-    id: account.id,
-    name: account.name,
-    type: account.type,
-    balance: Number(account.balance),
-    isDefault: account.isDefault,
-  }));
 
   const transactions = rawTransactions.map((transaction) => ({
     id: transaction.id,
@@ -46,20 +63,15 @@ export default async function DashboardPage() {
     description: transaction.description,
     date: transaction.date.toISOString(),
     category: transaction.category,
+    status: transaction.status,
+    isRecurring: transaction.isRecurring,
+    recurringInterval: transaction.recurringInterval,
+    nextRecurringDate: transaction.nextRecurringDate?.toISOString() ?? null,
   }));
 
-  const currentMonth = new Date();
-  const currentExpenses = transactions
-    .filter((transaction) => {
-      const transactionDate = new Date(transaction.date);
-
-      return (
-        transaction.type === "EXPENSE" &&
-        transactionDate.getMonth() === currentMonth.getMonth() &&
-        transactionDate.getFullYear() === currentMonth.getFullYear()
-      );
-    })
-    .reduce((total, transaction) => total + transaction.amount, 0);
+  const hasCompletedTransactions = rawTransactions.some(
+    (transaction) => transaction.status === "COMPLETED",
+  );
 
   const budget = rawBudget
     ? {
@@ -67,14 +79,11 @@ export default async function DashboardPage() {
         amount: Number(rawBudget.amount),
       }
     : null;
-  const isFreshBudgetExperience =
-    !budget &&
-    rawTransactions.filter((transaction) => transaction.status === "COMPLETED").length === 0;
+  const isFreshBudgetExperience = !budget && !hasCompletedTransactions;
 
   return (
     <DashboardOverviewClient
       budget={budget}
-      currentExpenses={currentExpenses}
       accounts={accounts}
       transactions={transactions}
       preferences={

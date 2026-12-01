@@ -1,22 +1,29 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
-import { format } from "date-fns";
-import { LazyMotion, domAnimation, m } from "framer-motion";
+import { format, subMonths } from "date-fns";
 import {
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Calendar,
+  BellRing,
+  CalendarClock,
+  ChevronRight,
+  Landmark,
   Layers,
   PiggyBank,
   Receipt,
-  Sparkles,
   Target,
   TrendingDown,
   TrendingUp,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import {
   Select,
   SelectContent,
@@ -24,8 +31,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import { formatCurrency } from "@/lib/currency";
 import { cn } from "@/lib/utils";
 
@@ -33,6 +38,7 @@ type DashboardAccount = {
   id: string;
   name: string;
   isDefault: boolean;
+  balance?: number;
 };
 
 type DashboardTransaction = {
@@ -43,552 +49,336 @@ type DashboardTransaction = {
   description: string | null;
   date: string;
   category: string | null;
+  status?: "PENDING" | "COMPLETED" | "FAILED";
+  isRecurring?: boolean;
+  recurringInterval?: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY" | null;
+  nextRecurringDate?: string | null;
 };
 
 type DashboardOverviewProps = {
   accounts: DashboardAccount[];
   transactions: DashboardTransaction[];
-  referenceMonthKey?: string;
   preferences: {
     savingsGoalTargets: Record<string, string>;
     categoryTargetsByMonth: Record<string, Record<string, string>>;
   };
+  selectedMonth?: string;
+  selectedMonthLabel?: string;
+  referenceMonthKey?: string;
+  budgetTarget?: number;
+};
+
+type ExpenseBreakdown = {
+  category: string;
+  label: string;
+  amount: number;
+  target: number;
 };
 
 function normalizeCategoryKey(value: string | null | undefined) {
-  const normalized = (value ?? "").trim().toLowerCase();
-  return normalized || "uncategorized";
+  return (value ?? "").trim().toLowerCase() || "uncategorized";
+}
+
+function monthDate(monthKey: string) {
+  return new Date(`${monthKey}-01T12:00:00`);
+}
+
+function isCompleted(transaction: DashboardTransaction) {
+  return (transaction.status ?? "COMPLETED") === "COMPLETED";
 }
 
 export function DashboardOverview({
   accounts,
   transactions,
-  referenceMonthKey,
   preferences,
+  selectedMonth,
+  selectedMonthLabel,
+  referenceMonthKey,
+  budgetTarget = 0,
 }: DashboardOverviewProps) {
-  const now = new Date();
-  const currentMonthKey = referenceMonthKey ?? format(now, "yyyy-MM");
-  const overviewTitle = referenceMonthKey
-    ? `${format(new Date(`${referenceMonthKey}-01T00:00:00`), "MMMM yyyy")} Overview`
-    : "This Month Overview";
-  const parsedGoalTarget = Number(preferences.savingsGoalTargets[currentMonthKey] || 0);
-  const savingsGoalTarget = Number.isFinite(parsedGoalTarget) ? parsedGoalTarget : 0;
+  const activeMonth = selectedMonth ?? referenceMonthKey ?? format(new Date(), "yyyy-MM");
+  const activeMonthLabel = selectedMonthLabel ?? format(monthDate(activeMonth), "MMMM yyyy");
   const [selectedAccountId, setSelectedAccountId] = useState(
     accounts.find((account) => account.isDefault)?.id ?? accounts[0]?.id ?? "",
   );
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthKey);
-  const categoryTargetsForMonth = useMemo(
-    () => preferences.categoryTargetsByMonth[selectedMonth] ?? {},
-    [preferences.categoryTargetsByMonth, selectedMonth],
+  const [today] = useState(() => new Date());
+  const completedTransactions = useMemo(
+    () => transactions.filter(isCompleted),
+    [transactions],
+  );
+  const monthTransactions = useMemo(
+    () => completedTransactions.filter(
+      (transaction) => format(new Date(transaction.date), "yyyy-MM") === activeMonth,
+    ),
+    [activeMonth, completedTransactions],
+  );
+  const { income, expenses } = useMemo(
+    () => monthTransactions.reduce(
+      (totals, transaction) => ({
+        income: totals.income + (transaction.type === "INCOME" ? transaction.amount : 0),
+        expenses: totals.expenses + (transaction.type === "EXPENSE" ? transaction.amount : 0),
+      }),
+      { income: 0, expenses: 0 },
+    ),
+    [monthTransactions],
+  );
+  const savings = Math.max(income - expenses, 0);
+  const savingsRate = income > 0 ? Math.max(((income - expenses) / income) * 100, 0) : 0;
+  const savingsGoal = Number(preferences.savingsGoalTargets[activeMonth] || 0);
+  const goalProgress = savingsGoal > 0 ? Math.min((savings / savingsGoal) * 100, 100) : 0;
+  const categoryTargets = useMemo(
+    () => preferences.categoryTargetsByMonth[activeMonth] ?? {},
+    [activeMonth, preferences.categoryTargetsByMonth],
+  );
+  const netWorth = accounts.reduce((total, account) => total + Number(account.balance ?? 0), 0);
+
+  const recentTransactions = useMemo(
+    () => monthTransactions
+      .filter((transaction) => !selectedAccountId || transaction.accountId === selectedAccountId)
+      .sort((left, right) => new Date(right.date).getTime() - new Date(left.date).getTime())
+      .slice(0, 8),
+    [monthTransactions, selectedAccountId],
   );
 
-  const currentMonthTransactions = transactions.filter(
-    (transaction) => format(new Date(transaction.date), "yyyy-MM") === currentMonthKey,
-  );
-
-  const monthlyIncome = sumTransactionsByType(currentMonthTransactions, "INCOME");
-  const monthlyExpenses = sumTransactionsByType(currentMonthTransactions, "EXPENSE");
-  const savingsRate =
-    monthlyIncome > 0
-      ? Math.max(((monthlyIncome - monthlyExpenses) / monthlyIncome) * 100, 0)
-      : 0;
-  const currentSavings = Math.max(monthlyIncome - monthlyExpenses, 0);
-  const savingsGoalProgress =
-    savingsGoalTarget > 0
-      ? Math.min((currentSavings / savingsGoalTarget) * 100, 100)
-      : 0;
-
-  const accountTransactions = transactions.filter(
-    (transaction) => transaction.accountId === selectedAccountId,
-  );
-
-  const recentTransactions = [...accountTransactions]
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 50);
-
-  const monthOptions = Array.from(
-    new Map(
-      [selectedMonth, currentMonthKey, ...transactions.map((transaction) =>
-        format(new Date(transaction.date), "yyyy-MM")
-      )].map((monthKey) => [
-        monthKey,
-        {
-          value: monthKey,
-          label: format(new Date(`${monthKey}-01T00:00:00`), "MMMM yyyy"),
-        },
-      ]),
-    ).values(),
-  ).sort((a, b) => b.value.localeCompare(a.value));
-
-  const selectedMonthExpenses = transactions.filter((transaction) => {
-    return (
-      transaction.type === "EXPENSE" &&
-      format(new Date(transaction.date), "yyyy-MM") === selectedMonth
-    );
-  });
-
-  const expensesByCategory = selectedMonthExpenses.reduce<Record<string, number>>(
-    (totals, transaction) => {
-      const categoryKey = normalizeCategoryKey(transaction.category);
-      totals[categoryKey] = (totals[categoryKey] ?? 0) + transaction.amount;
-      return totals;
-    },
-    {},
-  );
-
-  const labelByCategory = selectedMonthExpenses.reduce<Record<string, string>>(
-    (labels, transaction) => {
-      const key = normalizeCategoryKey(transaction.category);
-      labels[key] = transaction.category ?? "Uncategorized";
-      return labels;
-    },
-    {},
-  );
-
-  const targetByCategory = Object.entries(categoryTargetsForMonth).reduce<
-    Record<string, number>
-  >((targets, [category, target]) => {
-    const amount = Number(target);
-    if (Number.isFinite(amount) && amount > 0) {
-      targets[normalizeCategoryKey(category)] = amount;
+  const expenseBreakdown = useMemo<ExpenseBreakdown[]>(() => {
+    const amountByCategory: Record<string, number> = {};
+    const labelByCategory: Record<string, string> = {};
+    for (const transaction of monthTransactions) {
+      if (transaction.type !== "EXPENSE") continue;
+      const category = normalizeCategoryKey(transaction.category);
+      amountByCategory[category] = (amountByCategory[category] ?? 0) + transaction.amount;
+      labelByCategory[category] ||= transaction.category ?? "Uncategorized";
     }
-    return targets;
-  }, {});
 
-  const expenseBreakdown = Object.entries(expensesByCategory)
-    .map(([category, amount]) => ({
-      category,
-      label: labelByCategory[category] ?? category,
-      amount,
-      target: targetByCategory[category] ?? 0,
-    }))
-    .sort((a, b) => b.amount - a.amount);
+    const targetByCategory = Object.fromEntries(
+      Object.entries(categoryTargets).flatMap(([category, value]) => {
+        const target = Number(value);
+        return Number.isFinite(target) && target > 0
+          ? [[normalizeCategoryKey(category), target]]
+          : [];
+      }),
+    ) as Record<string, number>;
+
+    return Object.entries(amountByCategory)
+      .map(([category, amount]) => ({
+        category,
+        label: labelByCategory[category] ?? category,
+        amount,
+        target: targetByCategory[category] ?? 0,
+      }))
+      .sort((left, right) => right.amount - left.amount);
+  }, [categoryTargets, monthTransactions]);
+
+  const trend = useMemo(() => {
+    const start = monthDate(activeMonth);
+    return Array.from({ length: 6 }, (_, index) => {
+      const date = subMonths(start, 5 - index);
+      const key = format(date, "yyyy-MM");
+      const totals = completedTransactions.reduce(
+        (value, transaction) => {
+          if (format(new Date(transaction.date), "yyyy-MM") !== key) return value;
+          if (transaction.type === "INCOME") value.income += transaction.amount;
+          else value.expenses += transaction.amount;
+          return value;
+        },
+        { income: 0, expenses: 0 },
+      );
+      return { key, label: format(date, "MMM"), ...totals };
+    });
+  }, [activeMonth, completedTransactions]);
+  const trendMaximum = Math.max(1, ...trend.flatMap((month) => [month.income, month.expenses]));
+
+  const upcomingRecurring = useMemo(
+    () => transactions
+      .filter((transaction) => transaction.isRecurring && transaction.nextRecurringDate)
+      .filter((transaction) => new Date(transaction.nextRecurringDate!).getTime() >= today.getTime())
+      .sort((left, right) => new Date(left.nextRecurringDate!).getTime() - new Date(right.nextRecurringDate!).getTime())
+      .slice(0, 4),
+    [today, transactions],
+  );
+
+  const alerts = useMemo(() => {
+    const nextAlerts: Array<{ title: string; detail: string; tone: "rose" | "amber" | "violet" }> = [];
+    if (budgetTarget > 0 && expenses >= budgetTarget) {
+      nextAlerts.push({
+        title: "Monthly budget exceeded",
+        detail: `${formatCurrency(expenses - budgetTarget)} over your ${activeMonthLabel} limit.`,
+        tone: "rose",
+      });
+    } else if (budgetTarget > 0 && expenses / budgetTarget >= 0.8) {
+      nextAlerts.push({
+        title: "Budget limit approaching",
+        detail: `${((expenses / budgetTarget) * 100).toFixed(0)}% of this month’s budget is used.`,
+        tone: "amber",
+      });
+    }
+
+    const overspentCategory = expenseBreakdown.find(
+      (expense) => expense.target > 0 && expense.amount > expense.target,
+    );
+    if (overspentCategory) {
+      nextAlerts.push({
+        title: `${overspentCategory.label} is over plan`,
+        detail: `${formatCurrency(overspentCategory.amount - overspentCategory.target)} above its category cap.`,
+        tone: "rose",
+      });
+    }
+
+    const negativeAccount = accounts.find((account) => Number(account.balance ?? 0) < 0);
+    if (negativeAccount) {
+      nextAlerts.push({
+        title: `${negativeAccount.name} has a negative balance`,
+        detail: `Current balance: ${formatCurrency(Number(negativeAccount.balance))}.`,
+        tone: "amber",
+      });
+    }
+
+    if (nextAlerts.length === 0) {
+      nextAlerts.push({
+        title: "Finances are on track",
+        detail: "No budget or balance alerts for the selected month.",
+        tone: "violet",
+      });
+    }
+    return nextAlerts.slice(0, 3);
+  }, [accounts, activeMonthLabel, budgetTarget, expenseBreakdown, expenses]);
 
   return (
-    <LazyMotion features={domAnimation}>
-      <m.section
-        className="flex min-w-0 flex-1 flex-col lg:h-full lg:min-h-0 space-y-3 sm:space-y-3.5"
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-      >
-        {/* Header & 4 Stat Cards */}
-        <div className="shrink-0 min-w-0 space-y-2 sm:space-y-2.5">
-          <div className="flex items-center justify-between px-0.5">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-violet-600 animate-pulse" />
-              <h2 className="text-xs sm:text-sm font-semibold tracking-tight text-slate-900 uppercase">
-                {overviewTitle}
-              </h2>
+    <section className="space-y-3.5 sm:space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-full bg-violet-600" />
+          <h2 className="text-xs font-semibold uppercase tracking-tight text-slate-900">{activeMonthLabel} overview</h2>
+        </div>
+        <p className="rounded-full border border-violet-100 bg-violet-50 px-2.5 py-1 text-[10px] font-semibold text-violet-700">All figures use this month</p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-5">
+        <StatCard title="Income" icon={TrendingUp} iconClassName="bg-emerald-50 text-emerald-600" value={formatCurrency(income)} detail="Monthly inflow" />
+        <StatCard title="Expenses" icon={TrendingDown} iconClassName="bg-rose-50 text-rose-600" value={formatCurrency(expenses)} detail="Monthly outflow" />
+        <StatCard title="Saving rate" icon={PiggyBank} iconClassName="bg-violet-50 text-violet-700" value={`${savingsRate.toFixed(1)}%`} detail={savingsRate >= 20 ? "Healthy reserve" : "Needs attention"} />
+        <StatCard title="Goal progress" icon={Target} iconClassName="bg-fuchsia-50 text-fuchsia-600" value={`${goalProgress.toFixed(1)}%`} detail={savingsGoal > 0 ? `${formatCurrency(Math.max(savingsGoal - savings, 0))} remaining` : "Set in Budget"} />
+        <StatCard title="Net worth" icon={Landmark} iconClassName="bg-sky-50 text-sky-600" value={formatCurrency(netWorth)} detail={`${accounts.length} account${accounts.length === 1 ? "" : "s"}`} className="col-span-2 xl:col-span-1" />
+      </div>
+
+      <details className="group rounded-2xl border border-violet-100 bg-white/95 lg:hidden">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-semibold text-slate-900 marker:hidden">
+          More insights for {activeMonthLabel}
+          <ChevronRight className="h-4 w-4 text-violet-700 transition group-open:rotate-90" />
+        </summary>
+        <div className="space-y-3 border-t border-violet-50 p-3">
+          <div className="rounded-xl bg-violet-50/55 p-3">
+            <p className="text-xs font-semibold text-slate-900">Cash-flow snapshot</p>
+            <p className="mt-1 text-[11px] text-slate-500">Income {formatCurrency(income)} · Expenses {formatCurrency(expenses)}</p>
+          </div>
+          <div className="space-y-2">
+            {alerts.map((alert) => <AlertItem key={alert.title} {...alert} />)}
+          </div>
+          <div className="rounded-xl bg-violet-50/55 p-3">
+            <p className="text-xs font-semibold text-slate-900">Upcoming recurring payments</p>
+            <p className="mt-1 text-[11px] text-slate-500">{upcomingRecurring.length > 0 ? `${upcomingRecurring.length} scheduled item${upcomingRecurring.length === 1 ? "" : "s"} coming up.` : "No recurring payments scheduled."}</p>
+          </div>
+        </div>
+      </details>
+
+      <div className="hidden gap-3.5 lg:grid lg:grid-cols-2 xl:grid-cols-3">
+        <Card className="border-violet-100 bg-white/95 xl:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between px-4 py-3.5 space-y-0">
+            <div>
+              <CardTitle className="text-sm text-slate-900">Six-month cash flow</CardTitle>
+              <p className="mt-0.5 text-[11px] text-slate-500">Income versus expenses through {activeMonthLabel}</p>
             </div>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium text-violet-700 bg-violet-50/90 px-2.5 py-0.5 rounded-full border border-violet-100 shadow-xs">
-              <Sparkles className="h-3 w-3 text-violet-600" />
-              Financial Pulse
-            </span>
-          </div>
-
-          <div className="grid min-w-0 grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
-            <StatCard
-              title="Overall Income"
-              icon={TrendingUp}
-              iconBg="bg-emerald-50 text-emerald-600 border-emerald-200/60"
-              subText={
-                <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-semibold text-emerald-600">
-                  <ArrowUpRight className="h-3 w-3" /> Monthly Inflow
-                </span>
-              }
-              value={formatCurrency(monthlyIncome)}
-            />
-
-            <StatCard
-              title="Overall Expenses"
-              icon={TrendingDown}
-              iconBg="bg-rose-50 text-rose-600 border-rose-200/60"
-              subText={
-                <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-[11px] font-semibold text-rose-500">
-                  <ArrowDownRight className="h-3 w-3" /> Monthly Outflow
-                </span>
-              }
-              value={formatCurrency(monthlyExpenses)}
-            />
-
-            <StatCard
-              title="Saving Rate"
-              icon={PiggyBank}
-              iconBg="bg-violet-50 text-violet-700 border-violet-200/60"
-              subText={
-                <span
-                  className={cn(
-                    "text-[10px] sm:text-[11px] font-semibold",
-                    savingsRate >= 20 ? "text-violet-600" : "text-amber-600"
-                  )}
-                >
-                  {savingsRate >= 20 ? "Healthy (>20%)" : "Low reserves"}
-                </span>
-              }
-              value={`${savingsRate.toFixed(1)}%`}
-            />
-
-            <m.div
-              whileHover={{ y: -3, scale: 1.005 }}
-              transition={{ duration: 0.18, ease: "easeOut" }}
-              className="min-w-0"
-            >
-              <Card className="min-w-0 border-violet-100/90 bg-white/95 shadow-[0_12px_32px_-20px_rgba(109,40,217,0.18)] backdrop-blur-md transition duration-300 hover:border-violet-200 hover:shadow-[0_16px_40px_-18px_rgba(109,40,217,0.28)]">
-                <CardContent className="flex flex-col justify-between p-2.5 min-[380px]:p-3 sm:p-3.5 min-h-[96px] sm:min-h-[104px] gap-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <div className="flex h-6 w-6 sm:h-6.5 sm:w-6.5 shrink-0 items-center justify-center rounded-lg border border-fuchsia-200/60 bg-fuchsia-50 text-fuchsia-600 shadow-xs">
-                      <Target className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-                    </div>
-                    <span className="truncate text-xs font-semibold text-slate-700">Goal Progress</span>
+            <span className="rounded-full bg-violet-50 px-2 py-1 text-[10px] font-semibold text-violet-700">Last 6 months</span>
+          </CardHeader>
+          <CardContent className="px-4 pb-4 pt-1">
+            <div className="flex h-36 items-end justify-between gap-2 sm:h-44 sm:gap-3">
+              {trend.map((month) => (
+                <div key={month.key} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1.5">
+                  <div className="flex h-full w-full items-end justify-center gap-1 sm:gap-1.5">
+                    <div className="w-full max-w-4 rounded-t bg-rose-400/85" style={{ height: `${Math.max(month.expenses ? 6 : 0, (month.expenses / trendMaximum) * 100)}%` }} title={`Expenses ${formatCurrency(month.expenses)}`} />
+                    <div className="w-full max-w-4 rounded-t bg-emerald-500/90" style={{ height: `${Math.max(month.income ? 6 : 0, (month.income / trendMaximum) * 100)}%` }} title={`Income ${formatCurrency(month.income)}`} />
                   </div>
-
-                  <p className="truncate text-base min-[380px]:text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-slate-900 leading-tight">
-                    {savingsGoalProgress.toFixed(1)}%
-                  </p>
-
-                  <div className="space-y-1">
-                    <div className="relative overflow-hidden rounded-full">
-                      <Progress
-                        value={savingsGoalProgress}
-                        className="h-1.5 bg-slate-100"
-                        extraStyles={cn(
-                          "rounded-full transition-all duration-500",
-                          savingsGoalProgress >= 100
-                            ? "bg-gradient-to-r from-emerald-400 to-teal-500 shadow-[0_0_12px_rgba(16,185,129,0.35)]"
-                            : savingsGoalProgress >= 70
-                              ? "bg-gradient-to-r from-violet-500 to-fuchsia-500 shadow-[0_0_12px_rgba(109,40,217,0.35)]"
-                              : "bg-gradient-to-r from-amber-400 to-amber-500 shadow-[0_0_12px_rgba(245,158,11,0.28)]"
-                        )}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-medium text-slate-500 gap-1">
-                      <span className="text-emerald-600 font-semibold truncate">
-                        {formatCurrency(currentSavings)} saved
-                      </span>
-                      <span className="text-slate-400 truncate">
-                        {savingsGoalTarget > 0
-                          ? currentSavings >= savingsGoalTarget
-                            ? "Goal reached!"
-                            : `${formatCurrency(savingsGoalTarget - currentSavings)} to go`
-                          : "Set in Budget"}
-                      </span>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </m.div>
-          </div>
-        </div>
-
-        {/* Bottom Split Section: Recent Transactions & Monthly Expense Breakdown */}
-        <div className="grid min-w-0 flex-1 gap-3.5 sm:gap-4 xl:grid-cols-5 lg:min-h-0 items-stretch">
-          {/* Recent Transactions */}
-          <m.div
-            className="flex h-full min-w-0 flex-col xl:col-span-3 lg:min-h-0"
-            whileHover={{ y: -2 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-          >
-            <Card className="flex h-full min-w-0 flex-col overflow-hidden border-violet-100/90 bg-white/95 shadow-[0_16px_40px_-24px_rgba(109,40,217,0.18)] backdrop-blur-md transition duration-300 hover:border-violet-200 hover:shadow-[0_20px_48px_-20px_rgba(109,40,217,0.26)]">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50/90 px-3.5 py-2.5 sm:px-4 sm:py-3 shrink-0 space-y-0">
-                <div className="flex items-center gap-2">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-100/70 text-violet-700 shadow-xs">
-                    <Receipt className="h-3.5 w-3.5" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-xs sm:text-sm font-semibold text-slate-900 leading-tight">
-                      Recent Transactions
-                    </CardTitle>
-                    <p className="text-[10px] text-slate-400 font-medium">
-                      {recentTransactions.length} recorded
-                    </p>
-                  </div>
+                  <span className={cn("text-[10px] font-medium", month.key === activeMonth ? "text-violet-700" : "text-slate-400")}>{month.label}</span>
                 </div>
+              ))}
+            </div>
+            <div className="mt-3 flex items-center justify-center gap-4 text-[10px] font-medium text-slate-500">
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-rose-400" />Expenses</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-emerald-500" />Income</span>
+            </div>
+          </CardContent>
+        </Card>
 
-                {accounts.length > 0 ? (
-                  <Select value={selectedAccountId} onValueChange={setSelectedAccountId}>
-                    <SelectTrigger className="h-8 w-auto min-w-[110px] sm:min-w-[130px] rounded-full border-violet-200/80 bg-violet-50/60 px-2.5 text-xs font-semibold text-violet-800 shadow-xs transition hover:border-violet-300 hover:bg-violet-100/70">
-                      <SelectValue placeholder="Select account" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {accounts.map((account) => (
-                        <SelectItem key={account.id} value={account.id}>
-                          {account.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : null}
-              </CardHeader>
+        <Card className="border-violet-100 bg-white/95">
+          <CardHeader className="flex flex-row items-center gap-2 px-4 py-3.5 space-y-0">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-amber-600"><BellRing className="h-3.5 w-3.5" /></div>
+            <div><CardTitle className="text-sm text-slate-900">Spending alerts</CardTitle><p className="text-[11px] text-slate-500">Personalized for this period</p></div>
+          </CardHeader>
+          <CardContent className="space-y-2 px-4 pb-4 pt-0">
+            {alerts.map((alert) => <AlertItem key={alert.title} {...alert} />)}
+          </CardContent>
+        </Card>
+      </div>
 
-              <CardContent className="flex flex-1 min-h-0 flex-col overflow-hidden p-2 sm:p-3">
-                <div className="flex-1 min-h-0 space-y-1.5 overflow-y-auto pr-1 sm:pr-2 modern-scrollbar max-h-[340px] sm:max-h-[380px] lg:max-h-none">
-                  {recentTransactions.length === 0 ? (
-                    <div className="flex h-full min-h-[140px] flex-col items-center justify-center py-8 text-center">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-50 text-violet-400 mb-2">
-                        <Receipt className="h-5 w-5" />
-                      </div>
-                      <p className="text-xs font-medium text-slate-600">No recent transactions</p>
-                      <p className="text-[11px] text-slate-400">Transactions will appear here</p>
-                    </div>
-                  ) : (
-                    recentTransactions.map((transaction) => (
-                      <m.div
-                        key={transaction.id}
-                        whileHover={{ x: 2 }}
-                        transition={{ duration: 0.15, ease: "easeOut" }}
-                        className="group flex items-center justify-between gap-3 rounded-xl border border-transparent p-2 sm:p-2.5 transition duration-200 hover:border-violet-100 hover:bg-violet-50/50 hover:shadow-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-                          <div
-                            className={cn(
-                              "flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg sm:rounded-xl shadow-xs transition",
-                              transaction.type === "EXPENSE"
-                                ? "bg-rose-50 text-rose-500 group-hover:bg-rose-100"
-                                : "bg-emerald-50 text-emerald-600 group-hover:bg-emerald-100"
-                            )}
-                          >
-                            {transaction.type === "EXPENSE" ? (
-                              <ArrowDownRight className="h-4 w-4" />
-                            ) : (
-                              <ArrowUpRight className="h-4 w-4" />
-                            )}
-                          </div>
-                          <div className="min-w-0 space-y-0.5">
-                            <p
-                              className="truncate text-xs sm:text-sm font-semibold text-slate-900 leading-tight"
-                              title={transaction.description || "Untitled Transaction"}
-                            >
-                              {transaction.description || "Untitled Transaction"}
-                            </p>
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                              {transaction.category ? (
-                                <span className="inline-block max-w-[110px] truncate rounded bg-violet-100/70 px-1.5 py-0.2 text-[10px] font-semibold text-violet-700 capitalize">
-                                  {transaction.category}
-                                </span>
-                              ) : null}
-                              <span>{format(new Date(transaction.date), "MMM d, yyyy")}</span>
-                            </div>
-                          </div>
-                        </div>
+      <div className="grid gap-3.5 xl:grid-cols-5">
+        <Card className="flex min-w-0 flex-col overflow-hidden border-violet-100 bg-white/95 xl:col-span-3">
+          <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50 px-4 py-3.5 space-y-0">
+            <div className="flex items-center gap-2"><div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-100 text-violet-700"><Receipt className="h-3.5 w-3.5" /></div><div><CardTitle className="text-sm text-slate-900">Recent transactions</CardTitle><p className="text-[11px] text-slate-500">{recentTransactions.length} in {activeMonthLabel}</p></div></div>
+            <Select value={selectedAccountId} onValueChange={setSelectedAccountId}>
+              <SelectTrigger className="data-[size=default]:!h-8 h-8 min-w-[124px] rounded-full border-violet-200 bg-violet-50/60 text-xs font-semibold text-violet-800"><SelectValue placeholder="All accounts" /></SelectTrigger>
+              <SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </CardHeader>
+          <CardContent className="p-2 sm:p-3">
+            {recentTransactions.length === 0 ? <EmptyState icon={Receipt} title="No transactions this month" detail="Choose a month with activity or add a transaction." href="/dashboard/transaction/create" action="Add transaction" /> : (
+              <div className="space-y-1.5">
+                {recentTransactions.map((transaction, index) => <Link key={transaction.id} href={`/dashboard/transaction/create?edit=${transaction.id}`} className={cn("group flex items-center justify-between gap-3 rounded-xl p-2.5 transition hover:bg-violet-50/70", index >= 4 && "hidden sm:flex")}>
+                  <div className="flex min-w-0 items-center gap-2.5"><div className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl", transaction.type === "EXPENSE" ? "bg-rose-50 text-rose-500" : "bg-emerald-50 text-emerald-600")}>{transaction.type === "EXPENSE" ? <ArrowDownRight className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}</div><div className="min-w-0"><p className="truncate text-sm font-semibold text-slate-900">{transaction.description || "Untitled transaction"}</p><p className="mt-0.5 truncate text-[11px] text-slate-500">{transaction.category || "Uncategorized"} · {format(new Date(transaction.date), "MMM d")}</p></div></div>
+                  <div className={cn("shrink-0 text-sm font-bold", transaction.type === "EXPENSE" ? "text-rose-500" : "text-emerald-600")}>{transaction.type === "EXPENSE" ? "-" : "+"}{formatCurrency(transaction.amount)}</div>
+                </Link>)}
+              </div>
+            )}
+            <Button asChild variant="ghost" className="mt-2 h-9 w-full text-xs text-violet-700 hover:bg-violet-50 hover:text-violet-900"><Link href="/dashboard/transaction/create">View all transactions <ChevronRight className="ml-1 h-3.5 w-3.5" /></Link></Button>
+          </CardContent>
+        </Card>
 
-                        <div
-                          className={cn(
-                            "shrink-0 text-right text-xs sm:text-sm font-bold tracking-tight",
-                            transaction.type === "EXPENSE" ? "text-rose-500" : "text-emerald-600"
-                          )}
-                        >
-                          {transaction.type === "EXPENSE" ? "-" : "+"}
-                          {formatCurrency(transaction.amount)}
-                        </div>
-                      </m.div>
-                    ))
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          </m.div>
+        <Card className="flex min-w-0 flex-col overflow-hidden border-violet-100 bg-white/95 xl:col-span-2">
+          <CardHeader className="flex flex-row items-center gap-2 border-b border-violet-50 px-4 py-3.5 space-y-0"><div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-100 text-violet-700"><Layers className="h-3.5 w-3.5" /></div><div><CardTitle className="text-sm text-slate-900">Expense breakdown</CardTitle><p className="text-[11px] text-slate-500">{expenseBreakdown.length} categories in {activeMonthLabel}</p></div></CardHeader>
+          <CardContent className="p-2 sm:p-3">
+            {expenseBreakdown.length === 0 ? <EmptyState icon={Wallet} title="No expenses recorded" detail="Choose a month with activity or add an expense." href="/dashboard/transaction/create?type=EXPENSE" action="Add expense" /> : <div className="space-y-2">
+              {expenseBreakdown.slice(0, 6).map((expense, index) => <div key={expense.category} className={index >= 4 ? "hidden sm:block" : undefined}><ExpenseItem expense={expense} /></div>)}
+            </div>}
+          </CardContent>
+        </Card>
+      </div>
 
-          {/* Monthly Expense Breakdown */}
-          <m.div
-            className="flex h-full min-w-0 flex-col xl:col-span-2 lg:min-h-0"
-            whileHover={{ y: -2 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-          >
-            <Card className="flex h-full min-w-0 flex-col overflow-hidden border-violet-100/90 bg-white/95 shadow-[0_16px_40px_-24px_rgba(109,40,217,0.18)] backdrop-blur-md transition duration-300 hover:border-violet-200 hover:shadow-[0_20px_48px_-20px_rgba(109,40,217,0.26)]">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-violet-50/90 px-3.5 py-2.5 sm:px-4 sm:py-3 shrink-0 space-y-0">
-                <div className="flex items-center gap-2">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-100/70 text-violet-700 shadow-xs">
-                    <Layers className="h-3.5 w-3.5" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-xs sm:text-sm font-semibold text-slate-900 leading-tight">
-                      Expense Breakdown
-                    </CardTitle>
-                    <p className="text-[10px] text-slate-400 font-medium">
-                      {expenseBreakdown.length} categories
-                    </p>
-                  </div>
-                </div>
-
-                <Select value={selectedMonth} onValueChange={setSelectedMonth}>
-                  <SelectTrigger className="h-8 w-auto min-w-[120px] sm:min-w-[140px] rounded-full border-violet-200/80 bg-violet-50/60 px-2.5 text-xs font-semibold text-violet-800 shadow-xs transition hover:border-violet-300 hover:bg-violet-100/70">
-                    <SelectValue placeholder="Select month" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {monthOptions.map((month) => (
-                      <SelectItem key={month.value} value={month.value}>
-                        {month.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </CardHeader>
-
-              <CardContent className="flex flex-1 min-h-0 flex-col overflow-hidden p-2 sm:p-3">
-                {expenseBreakdown.length === 0 ? (
-                  <div className="flex h-full min-h-[140px] flex-col items-center justify-center py-8 text-center">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-50 text-violet-400 mb-2">
-                      <Calendar className="h-5 w-5" />
-                    </div>
-                    <p className="text-xs font-medium text-slate-600">No expenses recorded</p>
-                    <p className="text-[11px] text-slate-400">Select another month or add expenses</p>
-                  </div>
-                ) : (
-                  <div className="flex-1 min-h-0 space-y-2 overflow-y-auto pr-1 sm:pr-2 modern-scrollbar max-h-[340px] sm:max-h-[380px] lg:max-h-none">
-                    {expenseBreakdown.map((expense) => {
-                      const usagePercent =
-                        expense.target > 0 ? (expense.amount / expense.target) * 100 : 0;
-                      const progressPercent =
-                        expense.target > 0 ? Math.min(usagePercent, 100) : 100;
-                      const isOverTarget = expense.target > 0 && expense.amount > expense.target;
-                      const isNearingTarget = usagePercent >= 80 && usagePercent <= 100;
-
-                      return (
-                        <m.div
-                          key={expense.category}
-                          whileHover={{ y: -1 }}
-                          transition={{ duration: 0.15, ease: "easeOut" }}
-                          className="space-y-1.5 rounded-xl border border-transparent p-2 sm:p-2.5 transition duration-200 hover:border-violet-100 hover:bg-violet-50/40 hover:shadow-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={cn(
-                                  "h-2 w-2 rounded-full shrink-0",
-                                  isOverTarget
-                                    ? "bg-rose-500"
-                                    : isNearingTarget
-                                      ? "bg-amber-500"
-                                      : "bg-emerald-500"
-                                )}
-                              />
-                              <span className="truncate font-semibold capitalize text-slate-800">
-                                {expense.label}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="font-bold text-slate-900 text-xs sm:text-sm">
-                                {formatCurrency(expense.amount)}
-                              </span>
-                              {expense.target > 0 ? (
-                                <span
-                                  className={cn(
-                                    "text-[10px] font-bold px-1.5 py-0.2 rounded-full border",
-                                    isOverTarget
-                                      ? "bg-rose-50 text-rose-600 border-rose-200/80"
-                                      : isNearingTarget
-                                        ? "bg-amber-50 text-amber-700 border-amber-200/80"
-                                        : "bg-emerald-50 text-emerald-700 border-emerald-200/80"
-                                  )}
-                                >
-                                  {isOverTarget
-                                    ? `${usagePercent.toFixed(0)}% over`
-                                    : `${usagePercent.toFixed(0)}%`}
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          {/* Progress Bar */}
-                          <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                            <div
-                              className={cn(
-                                "h-full rounded-full transition-all duration-700",
-                                expense.target <= 0
-                                  ? "bg-gradient-to-r from-violet-400 to-violet-500"
-                                  : isOverTarget
-                                    ? "bg-gradient-to-r from-rose-500 via-rose-600 to-red-600 shadow-[0_0_10px_rgba(239,68,68,0.35)]"
-                                    : isNearingTarget
-                                      ? "bg-gradient-to-r from-amber-400 to-amber-500 shadow-[0_0_10px_rgba(245,158,11,0.3)]"
-                                      : "bg-gradient-to-r from-emerald-400 to-teal-500 shadow-[0_0_10px_rgba(16,185,129,0.3)]"
-                              )}
-                              style={{ width: `${progressPercent}%` }}
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between text-[10px] font-medium text-slate-400">
-                            <span>
-                              {expense.target > 0
-                                ? `Target: ${formatCurrency(expense.target)}`
-                                : "No target set"}
-                            </span>
-                            <span>
-                              {expense.target > 0
-                                ? isOverTarget
-                                  ? `${formatCurrency(expense.amount - expense.target)} over`
-                                  : `${formatCurrency(expense.target - expense.amount)} left`
-                                : `${formatCurrency(expense.amount)} total`}
-                            </span>
-                          </div>
-                        </m.div>
-                      );
-                    })}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </m.div>
-        </div>
-      </m.section>
-    </LazyMotion>
+      <div className="hidden gap-3.5 lg:grid lg:grid-cols-2">
+        <Card className="border-violet-100 bg-white/95"><CardHeader className="flex flex-row items-center gap-2 px-4 py-3.5 space-y-0"><div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-50 text-sky-600"><CalendarClock className="h-3.5 w-3.5" /></div><div><CardTitle className="text-sm text-slate-900">Upcoming recurring payments</CardTitle><p className="text-[11px] text-slate-500">Your next scheduled income and expenses</p></div></CardHeader><CardContent className="px-4 pb-4 pt-0">
+          {upcomingRecurring.length === 0 ? <p className="rounded-xl border border-dashed border-violet-200 px-3 py-5 text-center text-xs text-slate-500">No upcoming recurring transactions. Add one from a transaction’s schedule.</p> : <div className="space-y-2">{upcomingRecurring.map((transaction) => <div key={transaction.id} className="flex items-center justify-between gap-3 rounded-xl bg-violet-50/55 px-3 py-2.5"><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-900">{transaction.description || transaction.category || "Recurring transaction"}</p><p className="mt-0.5 text-[11px] text-slate-500">Due {format(new Date(transaction.nextRecurringDate!), "MMM d, yyyy")} · {transaction.recurringInterval?.toLowerCase()}</p></div><span className={cn("shrink-0 text-xs font-bold", transaction.type === "EXPENSE" ? "text-rose-500" : "text-emerald-600")}>{transaction.type === "EXPENSE" ? "-" : "+"}{formatCurrency(transaction.amount)}</span></div>)}</div>}
+        </CardContent></Card>
+        <Card className="border-violet-100 bg-white/95"><CardHeader className="flex flex-row items-center gap-2 px-4 py-3.5 space-y-0"><div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-50 text-sky-600"><Landmark className="h-3.5 w-3.5" /></div><div><CardTitle className="text-sm text-slate-900">Account balances</CardTitle><p className="text-[11px] text-slate-500">Total net worth {formatCurrency(netWorth)}</p></div></CardHeader><CardContent className="px-4 pb-4 pt-0"><div className="grid gap-2 sm:grid-cols-2">{accounts.map((account) => <div key={account.id} className="rounded-xl border border-violet-100 bg-violet-50/45 px-3 py-2.5"><p className="truncate text-xs font-semibold text-slate-900">{account.name}</p><p className={cn("mt-1 text-sm font-bold", Number(account.balance ?? 0) < 0 ? "text-rose-500" : "text-slate-900")}>{formatCurrency(Number(account.balance ?? 0))}</p></div>)}</div></CardContent></Card>
+      </div>
+    </section>
   );
 }
 
-type StatCardProps = {
-  title: string;
-  icon: LucideIcon;
-  iconBg: string;
-  subText?: React.ReactNode;
-  value: string;
-};
-
-function StatCard({
-  title,
-  icon: Icon,
-  iconBg,
-  subText,
-  value,
-}: StatCardProps) {
-  return (
-    <m.div
-      className="min-w-0"
-      whileHover={{ y: -3, scale: 1.005 }}
-      transition={{ duration: 0.18, ease: "easeOut" }}
-    >
-      <Card className="min-w-0 border-violet-100/90 bg-white/95 shadow-[0_12px_32px_-20px_rgba(109,40,217,0.18)] backdrop-blur-md transition duration-300 hover:border-violet-200 hover:shadow-[0_16px_40px_-18px_rgba(109,40,217,0.28)]">
-        <CardContent className="flex flex-col justify-between p-2.5 min-[380px]:p-3 sm:p-3.5 min-h-[96px] sm:min-h-[104px] gap-1">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <div
-              className={cn(
-                "flex h-6 w-6 sm:h-6.5 sm:w-6.5 shrink-0 items-center justify-center rounded-lg border shadow-xs",
-                iconBg
-              )}
-            >
-              <Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
-            </div>
-            <span className="truncate text-xs font-semibold text-slate-700">{title}</span>
-          </div>
-          <p className="truncate text-base min-[380px]:text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-slate-900 leading-tight">
-            {value}
-          </p>
-          <div className="flex items-center justify-between text-[10px] sm:text-[11px] font-medium text-slate-500">
-            {subText}
-          </div>
-        </CardContent>
-      </Card>
-    </m.div>
-  );
+function StatCard({ title, icon: Icon, iconClassName, value, detail, className }: { title: string; icon: LucideIcon; iconClassName: string; value: string; detail: string; className?: string }) {
+  return <Card className={cn("border-violet-100 bg-white/95", className)}><CardContent className="min-w-0 p-3 sm:p-3.5"><div className="flex items-center gap-2"><div className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-lg", iconClassName)}><Icon className="h-3.5 w-3.5" /></div><span className="truncate text-xs font-semibold text-slate-700">{title}</span></div><p className="mt-3 truncate text-lg font-bold tracking-tight text-slate-950 sm:text-xl">{value}</p><p className="mt-1 truncate text-[11px] font-medium text-slate-500">{detail}</p></CardContent></Card>;
 }
 
-function sumTransactionsByType(
-  transactions: DashboardTransaction[],
-  type: DashboardTransaction["type"],
-) {
-  return transactions
-    .filter((transaction) => transaction.type === type)
-    .reduce((total, transaction) => total + transaction.amount, 0);
+function AlertItem({ title, detail, tone }: { title: string; detail: string; tone: "rose" | "amber" | "violet" }) {
+  const toneClass = { rose: "border-rose-200 bg-rose-50 text-rose-800", amber: "border-amber-200 bg-amber-50 text-amber-800", violet: "border-violet-200 bg-violet-50 text-violet-800" }[tone];
+  return <div className={cn("flex gap-2 rounded-xl border p-2.5", toneClass)}><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /><div className="min-w-0"><p className="text-xs font-semibold">{title}</p><p className="mt-0.5 text-[11px] leading-4 opacity-80">{detail}</p></div></div>;
+}
+
+function ExpenseItem({ expense }: { expense: ExpenseBreakdown }) {
+  const usage = expense.target > 0 ? (expense.amount / expense.target) * 100 : 0;
+  const overTarget = expense.target > 0 && usage > 100;
+  return <div className="rounded-xl bg-violet-50/45 p-2.5"><div className="flex items-center justify-between gap-2 text-xs"><span className="truncate font-semibold capitalize text-slate-800">{expense.label}</span><span className="shrink-0 font-bold text-slate-900">{formatCurrency(expense.amount)}</span></div><Progress value={expense.target > 0 ? Math.min(usage, 100) : 100} className="mt-2 h-1.5 bg-slate-100" extraStyles={overTarget ? "bg-rose-500" : usage >= 80 ? "bg-amber-500" : "bg-emerald-500"} /><div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500"><span>{expense.target > 0 ? `Target ${formatCurrency(expense.target)}` : "No category target"}</span><span>{expense.target > 0 ? `${usage.toFixed(0)}% used` : "Tracked"}</span></div></div>;
+}
+
+function EmptyState({ icon: Icon, title, detail, href, action }: { icon: LucideIcon; title: string; detail: string; href: string; action: string }) {
+  return <div className="flex min-h-44 flex-col items-center justify-center px-4 py-6 text-center"><div className="flex h-10 w-10 items-center justify-center rounded-full bg-violet-50 text-violet-400"><Icon className="h-5 w-5" /></div><p className="mt-3 text-sm font-semibold text-slate-700">{title}</p><p className="mt-1 max-w-xs text-xs leading-5 text-slate-500">{detail}</p><Button asChild variant="outline" className="mt-3 h-8 border-violet-200 text-xs text-violet-800 hover:bg-violet-50"><Link href={href}>{action}</Link></Button></div>;
 }
 
 export default DashboardOverview;

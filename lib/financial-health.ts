@@ -46,12 +46,23 @@ export type ScoreKey = (typeof SCORE_ITEMS)[number]["key"];
 export type FinancialHealthSnapshot = {
   score: number | null;
   isReady: boolean;
+  activity: {
+    completedTransactions: number;
+    requiredTransactions: number;
+  };
   status: {
     label: string;
     className: string;
   };
   scoreParts: Record<ScoreKey, number>;
 };
+
+/**
+ * A single transaction can make a ratio look perfect (for example, one income
+ * entry with no recorded expenses). Wait for a small, completed sample before
+ * presenting a financial-health score as meaningful.
+ */
+export const MINIMUM_COMPLETED_TRANSACTIONS = 3;
 
 type FinancialHealthInput = {
   balances: number[];
@@ -90,7 +101,8 @@ export function calculateFinancialHealthSnapshot({
   const recurringExpenses = monthlyTransactions
     .filter((transaction) => transaction.type === "EXPENSE" && transaction.isRecurring)
     .reduce((total, transaction) => total + transaction.amount, 0);
-  const hasMeaningfulActivity = totalIncome > 0 || totalExpenses > 0;
+  const hasMeaningfulActivity =
+    monthlyTransactions.length >= MINIMUM_COMPLETED_TRANSACTIONS;
   const net = totalIncome - totalExpenses;
 
   const savingsRatio = totalIncome > 0 ? Math.max(net / totalIncome, 0) : 0;
@@ -117,13 +129,26 @@ export function calculateFinancialHealthSnapshot({
     return {
       score: null,
       isReady: false,
+      activity: {
+        completedTransactions: monthlyTransactions.length,
+        requiredTransactions: MINIMUM_COMPLETED_TRANSACTIONS,
+      },
       status: getInsufficientDataStatus(),
       scoreParts: { savings: 0, spending: 0, budget: 0, recurring: 0, balance: 0 },
     };
   }
 
   const score = Math.round(Object.values(scoreParts).reduce((total, part) => total + part, 0));
-  return { score, isReady: true, status: getScoreStatus(score), scoreParts };
+  return {
+    score,
+    isReady: true,
+    activity: {
+      completedTransactions: monthlyTransactions.length,
+      requiredTransactions: MINIMUM_COMPLETED_TRANSACTIONS,
+    },
+    status: getScoreStatus(score),
+    scoreParts,
+  };
 }
 
 export async function getFinancialHealthSnapshot(userId: string) {
@@ -133,6 +158,7 @@ export async function getFinancialHealthSnapshot(userId: string) {
   const [accounts, transactions, budget] = await Promise.all([
     db.account.findMany({
       where: { userId },
+      select: { balance: true },
     }),
     db.transaction.findMany({
       where: {
@@ -143,10 +169,16 @@ export async function getFinancialHealthSnapshot(userId: string) {
           lte: now,
         },
       },
-      orderBy: { date: "desc" },
+      select: {
+        type: true,
+        amount: true,
+        isRecurring: true,
+        date: true,
+      },
     }),
     db.budget.findUnique({
       where: { userId },
+      select: { amount: true },
     }),
   ]);
 

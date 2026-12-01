@@ -1,4 +1,5 @@
-import { currentUser } from "@clerk/nextjs/server";
+import { cache } from "react";
+import { auth, currentUser } from "@clerk/nextjs/server";
 
 import { db } from "./prisma";
 
@@ -11,22 +12,28 @@ function isUniqueConstraintError(error: unknown) {
   );
 }
 
-export const checkUser = async () => {
-  const user = await currentUser();
+export const checkUser = cache(async () => {
+  const { userId } = await auth();
 
-  if (!user) {
+  if (!userId) {
     return null;
   }
 
   try {
     const loggedInUser = await db.user.findUnique({
       where: {
-        clerkUserId: user.id,
+        clerkUserId: userId,
       },
     });
 
     if (loggedInUser) {
       return loggedInUser;
+    }
+
+    const user = await currentUser();
+
+    if (!user) {
+      return null;
     }
 
     const name = [user.firstName, user.lastName].filter(Boolean).join(" ") || null;
@@ -92,4 +99,4 @@ export const checkUser = async () => {
     console.error("Failed to sync authenticated user:", error);
     throw error;
   }
-};
+});

@@ -1,7 +1,7 @@
 import { format } from "date-fns";
 
 import MonthlyReportsViewer from "@/app/(main)/dashboard/_components/monthly-reports-viewer";
-import { getDemoTransactions } from "@/lib/demo-data";
+import { demoAccounts, getDemoTransactions } from "@/lib/demo-data";
 
 type MonthlyReportAccumulator = {
   monthKey: string;
@@ -67,6 +67,7 @@ export default function DemoReportsPage() {
       totalIncome: Number(report.totalIncome.toFixed(2)),
       totalExpenses: Number(report.totalExpenses.toFixed(2)),
       transactionCount: report.transactionCount,
+      budgetTarget: null,
       categories: Object.entries(report.byCategory)
         .map(([category, amount]) => ({
           category,
@@ -77,7 +78,11 @@ export default function DemoReportsPage() {
 
   return (
     <div className="flex h-full min-h-full w-full flex-1 flex-col min-w-0 lg:min-h-0">
-      <MonthlyReportsViewer reports={reports} />
+      <MonthlyReportsViewer
+        reports={reports}
+        accounts={demoAccounts.map((account) => ({ id: account.id, name: account.name }))}
+        demoMode
+      />
     </div>
   );
 }

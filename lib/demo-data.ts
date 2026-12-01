@@ -264,6 +264,11 @@ export function getDemoDashboardPreferences(today = DEMO_REFERENCE_DATE): {
   savingsGoalTargets: Record<string, string>;
   categoryTargetsByMonth: Record<string, Record<string, string>>;
   visibleCategoryIdsByMonth: Record<string, string[]>;
+  budgetSettings: {
+    rolloverEnabled: boolean;
+    alertThreshold: number;
+    rolledOverMonths: string[];
+  };
 } {
   const currentYear = today.getUTCFullYear();
   const currentMonth = today.getUTCMonth() + 1;
@@ -309,6 +314,11 @@ export function getDemoDashboardPreferences(today = DEMO_REFERENCE_DATE): {
       "utilities",
       "transportation",
     ],
+  },
+  budgetSettings: {
+    rolloverEnabled: true,
+    alertThreshold: 80,
+    rolledOverMonths: [],
   },
   };
 }

@@ -64,6 +64,7 @@ export default function DashboardSidebar({
               <Link
                 key={item.href}
                 href={href}
+                prefetch={false}
                 className={
                   isActive
                     ? "relative flex min-h-12 min-w-0 items-center gap-3 rounded-2xl bg-gradient-to-r from-violet-700 via-violet-600 to-fuchsia-600 px-3 py-3 text-sm font-medium text-white shadow-[0_20px_44px_-24px_rgba(109,40,217,0.82)] ring-1 ring-violet-300/40 before:absolute before:inset-0 before:-z-10 before:rounded-2xl before:bg-violet-500/30 before:blur-xl min-[1200px]:px-4"

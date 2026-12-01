@@ -4,6 +4,7 @@ import {
   DEMO_REFERENCE_DATE,
   getDemoTransactions,
 } from "@/lib/demo-data";
+import { buildAnalyticsSummary } from "@/lib/analytics";
 
 export default function DemoAnalyticsPage() {
   const demoTransactions = getDemoTransactions();
@@ -17,8 +18,16 @@ export default function DemoAnalyticsPage() {
       <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col min-h-0">
         <AccountChart
           accounts={accounts}
-          transactions={demoTransactions}
+          initialData={buildAnalyticsSummary(
+            demoTransactions.map((transaction) => ({
+              date: transaction.date.slice(0, 10),
+              type: transaction.type,
+              category: transaction.category ?? "uncategorized",
+              amount: transaction.amount,
+            })),
+          )}
           referenceDate={DEMO_REFERENCE_DATE.toISOString()}
+          localTransactions={demoTransactions}
         />
       </div>
     </div>

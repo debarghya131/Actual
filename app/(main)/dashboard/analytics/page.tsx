@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 
 import { AccountChart } from "@/app/(main)/account/_components/account-chart";
+import { getAnalyticsSummaryForUser } from "@/lib/analytics-data";
 import { checkUser } from "@/lib/checkUser";
+import { getCachedUserAccounts } from "@/lib/dashboard-data";
 import { db } from "@/lib/prisma";
 
 export default async function AnalyticsPage() {
@@ -11,14 +13,21 @@ export default async function AnalyticsPage() {
     redirect("/sign-in");
   }
 
-  const [accounts, transactions] = await Promise.all([
-    db.account.findMany({
-      where: { userId: user.id },
-      orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+  const [accounts, initialData, userCategories] = await Promise.all([
+    getCachedUserAccounts(user.id),
+    getAnalyticsSummaryForUser(user.id, {
+      accountId: "all",
+      dateRange: "3M",
     }),
-    db.transaction.findMany({
+    db.userCategory.findMany({
       where: { userId: user.id },
-      orderBy: { date: "desc" },
+      select: {
+        slug: true,
+        name: true,
+        type: true,
+        color: true,
+      },
+      orderBy: { createdAt: "asc" },
     }),
   ]);
 
@@ -27,12 +36,11 @@ export default async function AnalyticsPage() {
     name: account.name,
   }));
 
-  const chartTransactions = transactions.map((transaction) => ({
-    accountId: transaction.accountId,
-    date: transaction.date.toISOString(),
-    type: transaction.type,
-    amount: Number(transaction.amount),
-    category: transaction.category,
+  const customCategories = userCategories.map((category) => ({
+    id: category.slug,
+    name: category.name,
+    type: category.type,
+    color: category.color,
   }));
 
   return (
@@ -40,7 +48,8 @@ export default async function AnalyticsPage() {
       <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col min-h-0">
         <AccountChart
           accounts={chartAccounts}
-          transactions={chartTransactions}
+          initialData={initialData}
+          customCategories={customCategories}
         />
       </div>
     </div>

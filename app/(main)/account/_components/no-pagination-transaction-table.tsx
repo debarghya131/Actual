@@ -48,7 +48,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
-import { categoryColors } from "@/data/categories";
+import { getFallbackCategoryColor } from "@/lib/categories";
 import { bulkDeleteTransactions } from "@/app/actions/account";
 import useFetch from "@/hooks/use-fetch";
 import { BarLoader } from "react-spinners";
@@ -365,11 +365,11 @@ export function NoPaginationTransactionTable({
                   <TableCell className="capitalize">
                     <span
                       style={{
-                        background: categoryColors[transaction.category],
+                        background: getFallbackCategoryColor(transaction.category),
                       }}
                       className="px-2 py-1 rounded text-white text-sm"
                     >
-                      {transaction.category}
+                      {transaction.category.replace(/-/g, " ")}
                     </span>
                   </TableCell>
                   <TableCell

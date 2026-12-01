@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 
 import BudgetPlanningBoard from "@/app/(main)/dashboard/_components/budget-planning-board";
-import { defaultCategories } from "@/data/categories";
+import { mergeCategoriesWithDefaults } from "@/lib/categories";
+import { summarizeMonthlyCategorySpending } from "@/lib/budget-summary";
 import { checkUser } from "@/lib/checkUser";
 import {
   EMPTY_DASHBOARD_PREFERENCES,
@@ -19,56 +20,85 @@ export default async function BudgetsPage() {
   const now = new Date();
   const currentMonth = now.getMonth();
   const currentYear = now.getFullYear();
+  const currentMonthStart = new Date(currentYear, currentMonth, 1);
+  const nextMonthStart = new Date(currentYear, currentMonth + 1, 1);
+  const timelineEnd = new Date(currentYear, currentMonth + 13, 1);
 
-  const [budget, transactions, dashboardPreferences] = await Promise.all([
+  const [
+    budget,
+    currentMonthTotals,
+    categoryTransactions,
+    dashboardPreferences,
+    userCategories,
+    completedTransaction,
+  ] = await Promise.all([
     db.budget.findUnique({
       where: { userId: user.id },
+    }),
+    db.transaction.groupBy({
+      by: ["type"],
+      where: {
+        userId: user.id,
+        status: "COMPLETED",
+        date: {
+          gte: currentMonthStart,
+          lt: nextMonthStart,
+        },
+      },
+      _sum: { amount: true },
     }),
     db.transaction.findMany({
       where: {
         userId: user.id,
         status: "COMPLETED",
+        type: "EXPENSE",
+        date: {
+          gte: currentMonthStart,
+          lt: timelineEnd,
+        },
       },
-      orderBy: { date: "desc" },
+      select: {
+        amount: true,
+        category: true,
+        date: true,
+      },
     }),
     getDashboardPreferences(user.id),
+    db.userCategory.findMany({
+      where: {
+        userId: user.id,
+        type: "EXPENSE",
+      },
+      orderBy: { createdAt: "asc" },
+    }),
+    db.transaction.findFirst({
+      where: {
+        userId: user.id,
+        status: "COMPLETED",
+      },
+      select: { id: true },
+    }),
   ]);
 
-  const serializedTransactions = transactions.map((transaction) => ({
-    type: transaction.type,
-    amount: Number(transaction.amount),
-    category: transaction.category,
-    date: transaction.date.toISOString(),
-  }));
+  const currentExpenses = Number(
+    currentMonthTotals.find((total) => total.type === "EXPENSE")?._sum.amount ?? 0,
+  );
+  const currentIncome = Number(
+    currentMonthTotals.find((total) => total.type === "INCOME")?._sum.amount ?? 0,
+  );
+  const monthlyCategorySpending = summarizeMonthlyCategorySpending(
+    categoryTransactions.map((transaction) => ({
+      type: "EXPENSE" as const,
+      amount: Number(transaction.amount),
+      category: transaction.category,
+      date: transaction.date,
+    })),
+  );
 
-  const currentExpenses = serializedTransactions
-    .filter((transaction) => {
-      const transactionDate = new Date(transaction.date);
-
-      return (
-        transaction.type === "EXPENSE" &&
-        transactionDate.getMonth() === currentMonth &&
-        transactionDate.getFullYear() === currentYear
-      );
-    })
-    .reduce((total, transaction) => total + transaction.amount, 0);
-
-  const currentIncome = serializedTransactions
-    .filter((transaction) => {
-      const transactionDate = new Date(transaction.date);
-
-      return (
-        transaction.type === "INCOME" &&
-        transactionDate.getMonth() === currentMonth &&
-        transactionDate.getFullYear() === currentYear
-      );
-    })
-    .reduce((total, transaction) => total + transaction.amount, 0);
-
-  const expenseCategories = defaultCategories.filter(
+  const expenseCategories = mergeCategoriesWithDefaults(userCategories).filter(
     (category) => category.type === "EXPENSE"
   );
-  const isFreshBudgetExperience = !budget && transactions.length === 0;
+  const isFreshBudgetExperience = !budget && !completedTransaction;
 
   const savingsGoalSeed = currentIncome > 0 ? Math.max(currentIncome * 0.2, 5000) : 0;
 
@@ -91,12 +121,15 @@ export default async function BudgetsPage() {
           category: category.name,
           color: category.color,
         }))}
-        completedTransactions={serializedTransactions}
+        monthlyCategorySpending={monthlyCategorySpending}
         initialPreferences={
           isFreshBudgetExperience
             ? EMPTY_DASHBOARD_PREFERENCES
             : dashboardPreferences
         }
+        referenceDate={new Date(
+          Date.UTC(currentYear, currentMonth, 1, 12),
+        ).toISOString()}
       />
     </div>
   );

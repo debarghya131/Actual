@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
-import { LazyMotion, domAnimation, m } from "framer-motion";
-import { Camera, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Camera, ImageIcon, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import useFetch from "@/hooks/use-fetch";
@@ -22,6 +21,7 @@ type ReceiptScannerProps = {
 
 export function ReceiptScanner({ onScanComplete }: ReceiptScannerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [preview, setPreview] = useState<{ name: string; url: string } | null>(null);
 
   const {
     loading: scanReceiptLoading,
@@ -40,6 +40,9 @@ export function ReceiptScanner({ onScanComplete }: ReceiptScannerProps) {
       toast.error("Please upload an image file");
       return;
     }
+
+    const url = URL.createObjectURL(file);
+    setPreview({ name: file.name, url });
 
     try {
       await scanReceiptFn(file);
@@ -67,9 +70,15 @@ export function ReceiptScanner({ onScanComplete }: ReceiptScannerProps) {
     }
   }, [scanReceiptError]);
 
+  useEffect(
+    () => () => {
+      if (preview) URL.revokeObjectURL(preview.url);
+    },
+    [preview],
+  );
+
   return (
-    <LazyMotion features={domAnimation}>
-      <div className="flex items-center gap-4">
+      <div className="space-y-2">
         <input
           type="file"
           ref={fileInputRef}
@@ -84,11 +93,7 @@ export function ReceiptScanner({ onScanComplete }: ReceiptScannerProps) {
             e.currentTarget.value = "";
           }}
         />
-        <m.div
-          className="w-full"
-          whileHover={{ y: -2 }}
-          transition={{ duration: 0.18, ease: "easeOut" }}
-        >
+        <div className="w-full">
           <Button
             type="button"
             variant="outline"
@@ -108,8 +113,31 @@ export function ReceiptScanner({ onScanComplete }: ReceiptScannerProps) {
               </>
             )}
           </Button>
-        </m.div>
+        </div>
+        {preview ? (
+          <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-950">
+            <div className="h-10 w-10 overflow-hidden rounded-lg border border-amber-200 bg-white">
+              {/* Local-only preview; transaction images are never uploaded with the form. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={preview.url} alt="Receipt preview" className="h-full w-full object-cover" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-1 font-medium"><ImageIcon className="h-3.5 w-3.5" />Receipt ready for scan</p>
+              <p className="truncate text-[11px] text-amber-800/80">{preview.name}</p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-amber-900 hover:bg-amber-100"
+              onClick={() => setPreview(null)}
+              disabled={scanReceiptLoading}
+              aria-label="Remove receipt preview"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        ) : null}
       </div>
-    </LazyMotion>
   );
 }

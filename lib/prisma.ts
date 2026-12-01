@@ -21,7 +21,15 @@ const globalForPrisma = globalThis as {
 
 const adapter = new PrismaPg(databaseUrl.toString());
 
-export const db = globalForPrisma.__financePrisma__ ?? new PrismaClient({ adapter });
+const cachedClient = globalForPrisma.__financePrisma__;
+const hasLatestModels =
+  cachedClient != null &&
+  "userCategory" in cachedClient &&
+  cachedClient.userCategory != null &&
+  "monthlyReportInsight" in cachedClient &&
+  cachedClient.monthlyReportInsight != null;
+
+export const db = hasLatestModels ? cachedClient : new PrismaClient({ adapter });
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.__financePrisma__ = db;

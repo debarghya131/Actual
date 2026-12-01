@@ -24,6 +24,11 @@ const rateLimitConfigs = {
     capacity: 2,
     message: "AI usage limit reached. Please try again later.",
   },
+  generateMonthlyReportInsight: {
+    refillRate: 4,
+    capacity: 4,
+    message: "Report insight limit reached. Please try again later.",
+  },
   createAccount: {
     refillRate: 3,
     capacity: 3,
@@ -33,6 +38,16 @@ const rateLimitConfigs = {
     refillRate: 10,
     capacity: 10,
     message: "Too many budget updates. Please try again later.",
+  },
+  bulkUpdateTransactions: {
+    refillRate: 10,
+    capacity: 10,
+    message: "Too many transaction updates. Please try again later.",
+  },
+  createUserCategory: {
+    refillRate: 20,
+    capacity: 20,
+    message: "Too many custom categories created. Please try again later.",
   },
 } satisfies Record<string, RateLimitConfig>;
 
@@ -57,8 +72,11 @@ const clients: Record<RateLimitAction, ReturnType<typeof createRateLimitClient>>
   createTransaction: createRateLimitClient(rateLimitConfigs.createTransaction),
   scanReceipt: createRateLimitClient(rateLimitConfigs.scanReceipt),
   chatWithKubera: createRateLimitClient(rateLimitConfigs.chatWithKubera),
+  generateMonthlyReportInsight: createRateLimitClient(rateLimitConfigs.generateMonthlyReportInsight),
   createAccount: createRateLimitClient(rateLimitConfigs.createAccount),
   updateBudget: createRateLimitClient(rateLimitConfigs.updateBudget),
+  bulkUpdateTransactions: createRateLimitClient(rateLimitConfigs.bulkUpdateTransactions),
+  createUserCategory: createRateLimitClient(rateLimitConfigs.createUserCategory),
 };
 
 export async function enforceRateLimit(action: RateLimitAction, userId: string) {

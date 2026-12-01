@@ -1,5 +1,9 @@
 import { inngest } from "./client";
 import { db } from "@/lib/prisma";
+import {
+  getDashboardPreferences,
+  saveDashboardPreferences,
+} from "@/lib/dashboard-preferences";
 import { sendEmail } from "@/app/actions/send-email";
 import EmailTemplate from "@/emails/template";
 import { GoogleGenerativeAI } from "@google/generative-ai";
@@ -238,6 +242,8 @@ export const checkBudgetAlerts = inngest.createFunction(
 
         const totalExpenses = Number(expenses._sum.amount || 0);
         const budgetAmount = Number(budget.amount);
+        const { budgetSettings } = await getDashboardPreferences(budget.userId);
+        const alertThreshold = budgetSettings.alertThreshold;
 
         if (budgetAmount <= 0) {
           return {
@@ -252,11 +258,12 @@ export const checkBudgetAlerts = inngest.createFunction(
           budget.lastAlertSent &&
           !isNewMonth(new Date(budget.lastAlertSent), new Date());
 
-        if (percentageUsed < 80) {
+        if (percentageUsed < alertThreshold) {
           return {
             budgetId: budget.id,
             status: "skipped",
-            reason: "Budget usage is below 80%",
+            reason: `Budget usage is below ${alertThreshold}%`,
+            alertThreshold,
             percentageUsed: Number(percentageUsed.toFixed(1)),
             budgetAmount: Number(budgetAmount.toFixed(1)),
             totalExpenses: Number(totalExpenses.toFixed(1)),
@@ -327,6 +334,92 @@ export const checkBudgetAlerts = inngest.createFunction(
       results,
     };
   }
+);
+
+export const rollOverUnusedBudgets = inngest.createFunction(
+  {
+    id: "roll-over-unused-budgets",
+    name: "Roll Over Unused Budgets",
+    triggers: [{ cron: "15 0 1 * *" }],
+  },
+  async ({ step }) => {
+    const preferences = await step.run("fetch-rollover-preferences", () =>
+      db.dashboardPreferences.findMany({
+        include: {
+          user: {
+            select: {
+              budgets: { select: { amount: true } },
+            },
+          },
+        },
+      }),
+    );
+    const now = new Date();
+    const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const previousMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const currentMonthKey = formatBudgetMonthKey(currentMonthStart);
+    const previousMonthKey = formatBudgetMonthKey(previousMonthStart);
+
+    const results = [];
+
+    for (const preference of preferences) {
+      const result = await step.run(`rollover-${preference.userId}-${previousMonthKey}`, async () => {
+        const stored = await getDashboardPreferences(preference.userId);
+        const settings = stored.budgetSettings;
+
+        if (!settings.rolloverEnabled) {
+          return { userId: preference.userId, status: "skipped", reason: "Rollover disabled" };
+        }
+
+        if (settings.rolledOverMonths.includes(previousMonthKey)) {
+          return { userId: preference.userId, status: "skipped", reason: "Already rolled over" };
+        }
+
+        const baseBudget = Number(
+          stored.monthlyBudgetTargets[previousMonthKey] ?? preference.user.budgets[0]?.amount ?? 0,
+        );
+
+        if (!Number.isFinite(baseBudget) || baseBudget <= 0) {
+          return { userId: preference.userId, status: "skipped", reason: "No prior-month budget" };
+        }
+
+        const expenses = await db.transaction.aggregate({
+          where: {
+            userId: preference.userId,
+            status: "COMPLETED",
+            type: "EXPENSE",
+            date: { gte: previousMonthStart, lt: currentMonthStart },
+          },
+          _sum: { amount: true },
+        });
+        const unused = Math.max(baseBudget - Number(expenses._sum.amount ?? 0), 0);
+        const currentTarget = Number(stored.monthlyBudgetTargets[currentMonthKey] ?? baseBudget);
+        const updatedPreferences = {
+          ...stored,
+          monthlyBudgetTargets: {
+            ...stored.monthlyBudgetTargets,
+            [currentMonthKey]: (currentTarget + unused).toFixed(0),
+          },
+          budgetSettings: {
+            ...settings,
+            rolledOverMonths: [...settings.rolledOverMonths, previousMonthKey].slice(-24),
+          },
+        };
+
+        await saveDashboardPreferences(preference.userId, updatedPreferences);
+
+        return {
+          userId: preference.userId,
+          status: "rolled-over",
+          amount: Number(unused.toFixed(2)),
+        };
+      });
+
+      results.push(result);
+    }
+
+    return { processed: preferences.length, results };
+  },
 );
 
 export const generateMonthlyReports = inngest.createFunction(
@@ -547,6 +640,10 @@ function isNewMonth(lastAlertDate: Date, currentDate: Date) {
     lastAlertDate.getMonth() !== currentDate.getMonth() ||
     lastAlertDate.getFullYear() !== currentDate.getFullYear()
   );
+}
+
+function formatBudgetMonthKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
 function getPreviousMonthRange() {

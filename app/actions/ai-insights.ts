@@ -2,10 +2,11 @@
 
 import { auth } from "@clerk/nextjs/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { endOfMonth, format, startOfMonth, subDays } from "date-fns";
+import { addMonths, format, subMonths } from "date-fns";
 
 import { defaultCategories } from "@/data/categories";
 import { enforceRateLimit } from "@/lib/arcjet";
+import { getDashboardPreferences } from "@/lib/dashboard-preferences";
 import { db } from "@/lib/prisma";
 
 type KuberaChatMessage = {
@@ -13,7 +14,15 @@ type KuberaChatMessage = {
   content: string;
 };
 
+const MAX_KUBERA_MESSAGE_LENGTH = 1_600;
+const MAX_KUBERA_HISTORY_MESSAGES = 6;
+const MAX_KUBERA_HISTORY_MESSAGE_LENGTH = 800;
+
 type FinanceSnapshot = {
+  monthKey: string;
+  rangeLabel: string;
+  accountName: string | null;
+  transactionCount: number;
   currentMonthIncome: number;
   currentMonthExpenses: number;
   currentMonthNet: number;
@@ -22,7 +31,30 @@ type FinanceSnapshot = {
   recentNet: number;
   totalBalance: number;
   topExpenseCategories: Array<{ category: string; amount: number }>;
+  currentMonthTopExpenseCategories: Array<{ category: string; amount: number }>;
   topIncomeCategories: Array<{ category: string; amount: number }>;
+};
+
+export type KuberaContextInput = {
+  monthKey?: string;
+  accountId?: string;
+};
+
+export type KuberaInsightsResult = {
+  context: {
+    monthKey: string;
+    rangeLabel: string;
+    accountName: string | null;
+    transactionCount: number;
+  };
+  isEmpty: boolean;
+  insights: Array<{
+    id: "spending" | "budget" | "savings" | "comparison";
+    title: string;
+    value: string;
+    detail: string;
+    tone: "rose" | "amber" | "emerald" | "violet";
+  }>;
 };
 
 const categoryNameById = defaultCategories.reduce<Record<string, string>>(
@@ -98,83 +130,151 @@ function getFallbackKuberaReply(message: string, snapshot: FinanceSnapshot) {
   )}. Ask me about spending, savings, budget planning, or category-wise analysis and I will guide you.`;
 }
 
-async function getFinanceSnapshot(userId: string): Promise<FinanceSnapshot> {
-  const now = new Date();
-  const recentStart = subDays(now, 90);
-  const monthStart = startOfMonth(now);
-  const monthEnd = endOfMonth(now);
+async function resolveKuberaContext(userId: string, input?: KuberaContextInput) {
+  const fallbackMonthKey = format(new Date(), "yyyy-MM");
+  const monthKey = typeof input?.monthKey === "string" && /^\d{4}-\d{2}$/.test(input.monthKey)
+    ? input.monthKey
+    : fallbackMonthKey;
+  const monthStart = new Date(`${monthKey}-01T00:00:00.000Z`);
 
-  const [accounts, recentTransactions, currentMonthTransactions] = await Promise.all([
-    db.account.findMany({
-      where: { userId },
+  if (Number.isNaN(monthStart.getTime())) {
+    throw new Error("Choose a valid month.");
+  }
+
+  const rawAccountId = typeof input?.accountId === "string" ? input.accountId : "all";
+  if (rawAccountId === "all") {
+    return { monthKey, monthStart, accountId: undefined, accountName: null };
+  }
+
+  const account = await db.account.findFirst({
+    where: { id: rawAccountId, userId },
+    select: { id: true, name: true },
+  });
+
+  if (!account) {
+    throw new Error("Selected account is unavailable.");
+  }
+
+  return { monthKey, monthStart, accountId: account.id, accountName: account.name };
+}
+
+async function getFinanceSnapshot(
+  userId: string,
+  contextInput?: KuberaContextInput,
+): Promise<FinanceSnapshot> {
+  const context = await resolveKuberaContext(userId, contextInput);
+  const monthEnd = addMonths(context.monthStart, 1);
+  const recentStart = subMonths(context.monthStart, 2);
+  const transactionAccountFilter = context.accountId ? { accountId: context.accountId } : {};
+  const accountFilter = context.accountId ? { id: context.accountId } : {};
+
+  const [accountBalance, recentBreakdown, currentMonthTotals, currentMonthBreakdown, transactionCount] = await Promise.all([
+    db.account.aggregate({
+      where: { userId, ...accountFilter },
+      _sum: { balance: true },
     }),
-    db.transaction.findMany({
+    db.transaction.groupBy({
+      by: ["type", "category"],
       where: {
         userId,
+        ...transactionAccountFilter,
         status: "COMPLETED",
         date: {
           gte: recentStart,
-          lte: now,
+          lt: monthEnd,
         },
       },
-      orderBy: { date: "desc" },
+      _sum: { amount: true },
     }),
-    db.transaction.findMany({
+    db.transaction.groupBy({
+      by: ["type"],
       where: {
         userId,
+        ...transactionAccountFilter,
         status: "COMPLETED",
         date: {
-          gte: monthStart,
-          lte: monthEnd,
+          gte: context.monthStart,
+          lt: monthEnd,
         },
+      },
+      _sum: { amount: true },
+    }),
+    db.transaction.groupBy({
+      by: ["type", "category"],
+      where: {
+        userId,
+        ...transactionAccountFilter,
+        status: "COMPLETED",
+        date: {
+          gte: context.monthStart,
+          lt: monthEnd,
+        },
+      },
+      _sum: { amount: true },
+    }),
+    db.transaction.count({
+      where: {
+        userId,
+        ...transactionAccountFilter,
+        status: "COMPLETED",
+        date: { gte: context.monthStart, lt: monthEnd },
       },
     }),
   ]);
 
-  const totalBalance = accounts.reduce(
-    (sum, account) => sum + Number(account.balance),
-    0
+  const totalBalance = Number(accountBalance._sum.balance ?? 0);
+  const recentIncome = recentBreakdown
+    .filter((transaction) => transaction.type === "INCOME")
+    .reduce(
+      (sum, transaction) => sum + Number(transaction._sum.amount ?? 0),
+      0,
+    );
+  const recentExpenses = recentBreakdown
+    .filter((transaction) => transaction.type === "EXPENSE")
+    .reduce(
+      (sum, transaction) => sum + Number(transaction._sum.amount ?? 0),
+      0,
+  );
+  const currentMonthIncome = Number(
+    currentMonthTotals.find((transaction) => transaction.type === "INCOME")
+      ?._sum.amount ?? 0,
+  );
+  const currentMonthExpenses = Number(
+    currentMonthTotals.find((transaction) => transaction.type === "EXPENSE")
+      ?._sum.amount ?? 0,
   );
 
-  const recentIncome = recentTransactions
-    .filter((transaction) => transaction.type === "INCOME")
-    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
-  const recentExpenses = recentTransactions
+  const topExpenseCategories = recentBreakdown
     .filter((transaction) => transaction.type === "EXPENSE")
-    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
-
-  const currentMonthIncome = currentMonthTransactions
-    .filter((transaction) => transaction.type === "INCOME")
-    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
-  const currentMonthExpenses = currentMonthTransactions
-    .filter((transaction) => transaction.type === "EXPENSE")
-    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
-
-  const byTypeAndCategory = recentTransactions.reduce(
-    (acc, transaction) => {
-      const key = toCategoryLabel(transaction.category);
-      const amount = Number(transaction.amount);
-
-      acc[transaction.type][key] = (acc[transaction.type][key] ?? 0) + amount;
-      return acc;
-    },
-    {
-      INCOME: {} as Record<string, number>,
-      EXPENSE: {} as Record<string, number>,
-    }
-  );
-
-  const topExpenseCategories = Object.entries(byTypeAndCategory.EXPENSE)
-    .map(([category, amount]) => ({ category, amount }))
+    .map((transaction) => ({
+      category: toCategoryLabel(transaction.category),
+      amount: Number(transaction._sum.amount ?? 0),
+    }))
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
 
-  const topIncomeCategories = Object.entries(byTypeAndCategory.INCOME)
-    .map(([category, amount]) => ({ category, amount }))
+  const topIncomeCategories = recentBreakdown
+    .filter((transaction) => transaction.type === "INCOME")
+    .map((transaction) => ({
+      category: toCategoryLabel(transaction.category),
+      amount: Number(transaction._sum.amount ?? 0),
+    }))
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 5);
+  const currentMonthTopExpenseCategories = currentMonthBreakdown
+    .filter((transaction) => transaction.type === "EXPENSE")
+    .map((transaction) => ({
+      category: toCategoryLabel(transaction.category),
+      amount: Number(transaction._sum.amount ?? 0),
+    }))
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
 
   return {
+    monthKey: context.monthKey,
+    rangeLabel: format(context.monthStart, "MMMM yyyy"),
+    accountName: context.accountName,
+    transactionCount,
     currentMonthIncome,
     currentMonthExpenses,
     currentMonthNet: currentMonthIncome - currentMonthExpenses,
@@ -183,22 +283,119 @@ async function getFinanceSnapshot(userId: string): Promise<FinanceSnapshot> {
     recentNet: recentIncome - recentExpenses,
     totalBalance,
     topExpenseCategories,
+    currentMonthTopExpenseCategories,
     topIncomeCategories,
+  };
+}
+
+export async function getKuberaInsights(
+  contextInput?: KuberaContextInput,
+): Promise<KuberaInsightsResult> {
+  const { userId: clerkUserId } = await auth();
+  if (!clerkUserId) throw new Error("Unauthorized");
+
+  const user = await db.user.findUnique({ where: { clerkUserId } });
+  if (!user) throw new Error("User not found");
+
+  const [snapshot, preferences, budget] = await Promise.all([
+    getFinanceSnapshot(user.id, contextInput),
+    getDashboardPreferences(user.id),
+    db.budget.findUnique({ where: { userId: user.id }, select: { amount: true } }),
+  ]);
+  const selectedBudget = Number(preferences.monthlyBudgetTargets[snapshot.monthKey] ?? budget?.amount ?? 0);
+  const topExpense = snapshot.currentMonthTopExpenseCategories[0];
+  const expenseShare = snapshot.currentMonthExpenses > 0 && topExpense
+    ? (topExpense.amount / snapshot.currentMonthExpenses) * 100
+    : 0;
+  const savingsRate = snapshot.currentMonthIncome > 0
+    ? Math.max((snapshot.currentMonthNet / snapshot.currentMonthIncome) * 100, 0)
+    : 0;
+  const budgetUsage = selectedBudget > 0
+    ? (snapshot.currentMonthExpenses / selectedBudget) * 100
+    : 0;
+
+  return {
+    context: {
+      monthKey: snapshot.monthKey,
+      rangeLabel: snapshot.rangeLabel,
+      accountName: snapshot.accountName,
+      transactionCount: snapshot.transactionCount,
+    },
+    isEmpty: snapshot.transactionCount === 0,
+    insights: [
+      {
+        id: "spending",
+        title: "Top spending category",
+        value: topExpense ? `₹${topExpense.amount.toFixed(0)}` : "No expenses",
+        detail: topExpense
+          ? `${topExpense.category} represents ${expenseShare.toFixed(0)}% of recorded expenses.`
+          : "Add expenses to reveal category patterns.",
+        tone: "rose",
+      },
+      {
+        id: "budget",
+        title: "Budget usage",
+        value: selectedBudget > 0 ? `${budgetUsage.toFixed(0)}%` : "Not set",
+        detail: selectedBudget > 0
+          ? `₹${Math.max(selectedBudget - snapshot.currentMonthExpenses, 0).toFixed(0)} remains from your budget.`
+          : "Set a monthly budget to monitor usage.",
+        tone: budgetUsage >= 100 ? "rose" : budgetUsage >= 80 ? "amber" : "violet",
+      },
+      {
+        id: "savings",
+        title: "Savings pace",
+        value: `${savingsRate.toFixed(1)}%`,
+        detail: snapshot.currentMonthIncome > 0
+          ? `Net cash flow is ₹${snapshot.currentMonthNet.toFixed(0)} for ${snapshot.rangeLabel}.`
+          : "Record income to calculate a savings rate.",
+        tone: savingsRate >= 20 ? "emerald" : "amber",
+      },
+      {
+        id: "comparison",
+        title: "Three-month context",
+        value: `₹${snapshot.recentExpenses.toFixed(0)}`,
+        detail: `Expenses across the selected month and prior two months.`,
+        tone: "violet",
+      },
+    ],
   };
 }
 
 export async function chatWithKubera({
   message,
   history,
+  context,
 }: {
   message: string;
   history: KuberaChatMessage[];
+  context?: KuberaContextInput;
 }) {
+  if (typeof message !== "string") {
+    throw new Error("Please enter a valid message.");
+  }
+
   const trimmedMessage = message.trim();
 
   if (!trimmedMessage) {
     throw new Error("Please enter a message.");
   }
+
+  if (trimmedMessage.length > MAX_KUBERA_MESSAGE_LENGTH) {
+    throw new Error("Please keep your message under 1,600 characters.");
+  }
+
+  const recentHistory = (Array.isArray(history) ? history : [])
+    .filter(
+      (entry): entry is KuberaChatMessage =>
+        typeof entry?.content === "string" &&
+        (entry.role === "user" || entry.role === "assistant"),
+    )
+    .slice(-MAX_KUBERA_HISTORY_MESSAGES)
+    .map((entry) => ({
+      role: entry.role,
+      content: entry.content.trim().slice(0, MAX_KUBERA_HISTORY_MESSAGE_LENGTH),
+    }))
+    .filter((entry) => entry.content.length > 0);
 
   const { userId: clerkUserId } = await auth();
   if (!clerkUserId) {
@@ -215,7 +412,7 @@ export async function chatWithKubera({
     throw new Error("User not found");
   }
 
-  const snapshot = await getFinanceSnapshot(user.id);
+  const snapshot = await getFinanceSnapshot(user.id, context);
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {
@@ -229,9 +426,8 @@ export async function chatWithKubera({
     model: process.env.GEMINI_MODEL || "gemini-2.0-flash",
   });
 
-  const monthLabel = format(new Date(), "MMMM yyyy");
-  const recentConversation = history
-    .slice(-6)
+  const accountContext = snapshot.accountName ? `Account: ${snapshot.accountName}` : "All accounts";
+  const recentConversation = recentHistory
     .map((entry) =>
       `${entry.role === "user" ? "User" : "Kubera"}: ${entry.content}`
     )
@@ -245,7 +441,9 @@ Use simple language, mention INR, and keep the response under 140 words.
 If helpful, use at most 3 short bullet points.
 
 Current user financial snapshot:
-- Current month: ${monthLabel}
+- Selected month: ${snapshot.rangeLabel}
+- Scope: ${accountContext}
+- Data source: ${snapshot.transactionCount} completed transactions
 - Current month income: INR ${snapshot.currentMonthIncome.toFixed(2)}
 - Current month expenses: INR ${snapshot.currentMonthExpenses.toFixed(2)}
 - Current month net: INR ${snapshot.currentMonthNet.toFixed(2)}
