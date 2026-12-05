@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const accountSchema = z.object({
   name: z.string().min(1, "Name is required"),
-  type: z.enum(["CURRENT", "SAVINGS"]),
+  type: z.enum(["CURRENT", "SAVINGS", "CASH"]),
   balance: z.string().min(1, "Initial balance is required"),
   isDefault: z.boolean().default(false),
 });
@@ -19,6 +19,7 @@ export const transactionSchema = z
     recurringInterval: z
       .enum(["DAILY", "WEEKLY", "MONTHLY", "YEARLY"])
       .optional(),
+    nextRecurringDate: z.date().optional().nullable(),
   })
   .superRefine((data, ctx) => {
     const parsedAmount = Number(data.amount);

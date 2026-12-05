@@ -119,3 +119,56 @@ export async function createUserCategory({
     };
   }
 }
+
+export async function deleteUserCategory({
+  slug,
+  type,
+}: {
+  slug: string;
+  type: "INCOME" | "EXPENSE";
+}) {
+  try {
+    const { userId } = await auth();
+    if (!userId) {
+      throw new Error("Unauthorized");
+    }
+
+    const user = await db.user.findUnique({
+      where: { clerkUserId: userId },
+      select: { id: true },
+    });
+
+    if (!user) {
+      throw new Error("User not found");
+    }
+
+    const normalizedSlug = slug.trim().toLowerCase();
+    if (!normalizedSlug) {
+      throw new Error("Category is required");
+    }
+
+    await db.userCategory.deleteMany({
+      where: {
+        userId: user.id,
+        type,
+        slug: normalizedSlug,
+      },
+    });
+
+    revalidatePath("/dashboard");
+    revalidatePath("/dashboard/transaction/create");
+    revalidatePath("/dashboard/budgets");
+    revalidatePath("/dashboard/analytics");
+    revalidatePath("/dashboard/reports");
+
+    return { success: true };
+  } catch (error) {
+    return {
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to delete custom category",
+    };
+  }
+}

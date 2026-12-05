@@ -38,6 +38,7 @@ type CategoryOption = {
   id: string;
   name: string;
   type: "INCOME" | "EXPENSE";
+  isCustom?: boolean;
 };
 
 type InitialTransaction = {
@@ -50,6 +51,7 @@ type InitialTransaction = {
   date: Date | string;
   isRecurring: boolean;
   recurringInterval?: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY" | null;
+  nextRecurringDate?: Date | string | null;
 };
 
 type TransactionFormDialogProps = {

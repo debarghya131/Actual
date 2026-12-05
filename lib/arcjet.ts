@@ -10,8 +10,8 @@ const DAILY_INTERVAL_SECONDS = 86400;
 
 const rateLimitConfigs = {
   createTransaction: {
-    refillRate: 10,
-    capacity: 10,
+    refillRate: 100,
+    capacity: 100,
     message: "Too many transactions created. Please try again later.",
   },
   scanReceipt: {

@@ -19,6 +19,7 @@ type TransactionInput = {
   category: string;
   isRecurring: boolean;
   recurringInterval?: RecurringInterval;
+  nextRecurringDate?: Date | null;
 };
 
 type DecimalAmount = {
@@ -75,7 +76,9 @@ function normalizeTransactionInput(data: TransactionInput) {
     recurringInterval: data.isRecurring ? data.recurringInterval : null,
     nextRecurringDate:
       data.isRecurring && data.recurringInterval
-        ? calculateNextRecurringDate(data.date, data.recurringInterval)
+        ? data.nextRecurringDate
+          ? new Date(data.nextRecurringDate)
+          : calculateNextRecurringDate(data.date, data.recurringInterval)
         : null,
   };
 }
@@ -132,12 +135,141 @@ export async function createTransaction(data: TransactionInput) {
     });
 
     revalidatePath("/dashboard");
+    revalidatePath("/dashboard/budgets");
+    revalidatePath("/dashboard/reports");
+    revalidatePath("/dashboard/analytics");
     revalidatePath("/transaction");
     revalidatePath("/transaction/create");
     revalidatePath("/dashboard/transaction/create");
     revalidatePath(`/account/${transaction.accountId}`);
 
     return { success: true, data: serializeAmount(transaction) };
+  } catch (error) {
+    throw new Error(getErrorMessage(error));
+  }
+}
+
+export async function transferBetweenAccounts(data: {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  date: Date;
+  description?: string;
+}) {
+  try {
+    const { userId } = await auth();
+    if (!userId) throw new Error("Unauthorized");
+    await enforceRateLimit("createTransaction", userId);
+
+    const amount = Number(data.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Amount must be greater than 0");
+    }
+
+    if (!data.fromAccountId || !data.toAccountId) {
+      throw new Error("Both source and destination accounts are required");
+    }
+
+    if (data.fromAccountId === data.toAccountId) {
+      throw new Error("Source and destination accounts must be different");
+    }
+
+    const user = await db.user.findUnique({
+      where: { clerkUserId: userId },
+      select: { id: true },
+    });
+
+    if (!user) {
+      throw new Error("User not found");
+    }
+
+    const [fromAccount, toAccount] = await Promise.all([
+      db.account.findUnique({
+        where: { id: data.fromAccountId, userId: user.id },
+        select: { id: true, name: true, balance: true },
+      }),
+      db.account.findUnique({
+        where: { id: data.toAccountId, userId: user.id },
+        select: { id: true, name: true },
+      }),
+    ]);
+
+    if (!fromAccount || !toAccount) {
+      throw new Error("Account not found");
+    }
+
+    if (!(data.date instanceof Date) || Number.isNaN(data.date.getTime())) {
+      throw new Error("A valid transfer date is required");
+    }
+
+    if (data.date.getTime() > Date.now() + 60_000) {
+      throw new Error("Transfers cannot be dated in the future");
+    }
+
+    const sourceBalance = fromAccount.balance.toNumber();
+    if (amount > sourceBalance) {
+      throw new Error(
+        `Insufficient funds in ${fromAccount.name}. Available balance: ${sourceBalance.toFixed(2)}`
+      );
+    }
+
+    const note = data.description?.trim();
+    const outgoingDescription = note
+      ? `Transfer to ${toAccount.name}: ${note}`
+      : `Transfer to ${toAccount.name}`;
+    const incomingDescription = note
+      ? `Transfer from ${fromAccount.name}: ${note}`
+      : `Transfer from ${fromAccount.name}`;
+
+    await db.$transaction(async (tx) => {
+      await tx.transaction.create({
+        data: {
+          type: "EXPENSE",
+          amount,
+          description: outgoingDescription,
+          date: data.date,
+          category: "account-transfer",
+          accountId: fromAccount.id,
+          userId: user.id,
+          isRecurring: false,
+        },
+      });
+
+      await tx.transaction.create({
+        data: {
+          type: "INCOME",
+          amount,
+          description: incomingDescription,
+          date: data.date,
+          category: "account-transfer",
+          accountId: toAccount.id,
+          userId: user.id,
+          isRecurring: false,
+        },
+      });
+
+      await tx.account.update({
+        where: { id: fromAccount.id },
+        data: { balance: { decrement: amount } },
+      });
+
+      await tx.account.update({
+        where: { id: toAccount.id },
+        data: { balance: { increment: amount } },
+      });
+    });
+
+    revalidatePath("/dashboard");
+    revalidatePath("/dashboard/budgets");
+    revalidatePath("/dashboard/reports");
+    revalidatePath("/dashboard/analytics");
+    revalidatePath("/transaction");
+    revalidatePath("/transaction/create");
+    revalidatePath("/dashboard/transaction/create");
+    revalidatePath(`/account/${fromAccount.id}`);
+    revalidatePath(`/account/${toAccount.id}`);
+
+    return { success: true };
   } catch (error) {
     throw new Error(getErrorMessage(error));
   }

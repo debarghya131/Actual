@@ -359,7 +359,10 @@ export function NoPaginationTransactionTable({
                     />
                   </TableCell>
                   <TableCell>
-                    {format(new Date(transaction.date), "PP")}
+                    <div>{format(new Date(transaction.date), "PP")}</div>
+                    <div className="text-xs text-slate-400">
+                      {format(new Date(transaction.date), "p")}
+                    </div>
                   </TableCell>
                   <TableCell>{transaction.description}</TableCell>
                   <TableCell className="capitalize">

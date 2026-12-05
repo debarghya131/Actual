@@ -174,15 +174,17 @@ export default function MonthlyReportsViewer({ reports: initialReports, accounts
               </div>
             </CardHeader>
 
-            <div className="border-b border-violet-50 px-3.5 py-2 sm:px-4">
-              {!demoMode ? <Select value={accountId} onValueChange={handleAccountChange} disabled={isLoadingReports}>
-                <SelectTrigger className="h-8 w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Accounts</SelectItem>
-                  {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}
-                </SelectContent>
-              </Select> : null}
-            </div>
+            {!demoMode ? (
+              <div className="border-b border-violet-50 px-3.5 py-2 sm:px-4">
+                <Select value={accountId} onValueChange={handleAccountChange} disabled={isLoadingReports}>
+                  <SelectTrigger className="h-8 w-full text-xs"><SelectValue placeholder="All accounts" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Accounts</SelectItem>
+                    {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
 
             <CardContent className="flex flex-1 min-h-0 flex-col overflow-hidden p-2.5 sm:p-3">
               <div className="flex-1 min-h-0 space-y-2 overflow-y-auto pr-1 sm:pr-2 modern-scrollbar max-h-[380px] xl:max-h-none">
@@ -192,6 +194,7 @@ export default function MonthlyReportsViewer({ reports: initialReports, accounts
                     type="button"
                     onClick={() => {
                       setSelectedMonthKey(report.monthKey);
+                      setAiSummary(null);
                       setMobileSection("report");
                     }}
                     className={cn(

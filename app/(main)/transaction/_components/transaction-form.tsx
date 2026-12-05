@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import type { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CalendarIcon, Check, Loader2, Plus, X } from "lucide-react";
+import { CalendarIcon, Check, Loader2, Plus, Trash2, X } from "lucide-react";
 import { format } from "date-fns";
 import { useRouter, useSearchParams } from "next/navigation";
 import useFetch from "@/hooks/use-fetch";
@@ -29,8 +29,12 @@ import { Calendar } from "@/components/ui/calendar";
 import { CreateAccountDrawer } from "@/components/create-account-drawer";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
-import { createTransaction, updateTransaction } from "@/app/actions/transaction";
-import { createUserCategory } from "@/app/actions/category";
+import {
+  createTransaction,
+  transferBetweenAccounts,
+  updateTransaction,
+} from "@/app/actions/transaction";
+import { createUserCategory, deleteUserCategory } from "@/app/actions/category";
 import { formatCategoryName, slugifyCategoryName } from "@/lib/categories";
 import { transactionSchema } from "@/app/lib/schema";
 import { ReceiptScanner } from "./recipt-scanner";
@@ -48,6 +52,7 @@ type CategoryOption = {
   id: string;
   name: string;
   type: "INCOME" | "EXPENSE";
+  isCustom?: boolean;
 };
 
 type InitialTransaction = {
@@ -60,6 +65,7 @@ type InitialTransaction = {
   date: Date | string;
   isRecurring: boolean;
   recurringInterval?: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY" | null;
+  nextRecurringDate?: Date | string | null;
 };
 
 type ScannedReceipt = {
@@ -120,6 +126,9 @@ export function AddTransactionForm({
             ...(initialData.recurringInterval && {
               recurringInterval: initialData.recurringInterval,
             }),
+            ...(initialData.nextRecurringDate && {
+              nextRecurringDate: new Date(initialData.nextRecurringDate),
+            }),
           }
         : {
             type: initialType,
@@ -145,12 +154,29 @@ export function AddTransactionForm({
     error: updateTransactionError,
   } = useFetch(updateTransaction);
 
-  const transactionLoading = editMode
-    ? updateTransactionLoading
-    : createTransactionLoading;
-  const transactionResult = editMode
-    ? updateTransactionResult
-    : createTransactionResult;
+  const {
+    loading: transferLoading,
+    fn: transferFn,
+    data: transferResult,
+    error: transferError,
+  } = useFetch(transferBetweenAccounts);
+
+  const [isTransferMode, setIsTransferMode] = useState(false);
+  const [toAccountId, setToAccountId] = useState(() => {
+    const defaultId = accounts.find((ac) => ac.isDefault)?.id ?? accounts[0]?.id;
+    return accounts.find((ac) => ac.id !== defaultId)?.id ?? "";
+  });
+
+  const transactionLoading = isTransferMode
+    ? transferLoading
+    : editMode
+      ? updateTransactionLoading
+      : createTransactionLoading;
+  const transactionResult = isTransferMode
+    ? transferResult
+    : editMode
+      ? updateTransactionResult
+      : createTransactionResult;
 
   const onSubmit = (data: TransactionFormValues) => {
     if (demoMode) {
@@ -158,10 +184,28 @@ export function AddTransactionForm({
       return;
     }
 
+    if (isTransferMode) {
+      if (!toAccountId || toAccountId === data.accountId) {
+        toast.error("Select a different destination account");
+        return;
+      }
+      void transferFn({
+        fromAccountId: data.accountId,
+        toAccountId,
+        amount: parseFloat(data.amount),
+        date: data.date,
+        description: data.description,
+      }).catch(() => {});
+      return;
+    }
+
     const formData = {
       ...data,
       amount: parseFloat(data.amount),
       isRecurring: Boolean(data.isRecurring),
+      nextRecurringDate: data.isRecurring
+        ? (data.nextRecurringDate ?? getRecurringPreview(data.date, data.recurringInterval))
+        : null,
     };
 
     if (editMode) {
@@ -169,9 +213,9 @@ export function AddTransactionForm({
         toast.error("Missing transaction id");
         return;
       }
-      updateTransactionFn(editId, formData);
+      void updateTransactionFn(editId, formData).catch(() => {});
     } else {
-      createTransactionFn(formData);
+      void createTransactionFn(formData).catch(() => {});
     }
   };
 
@@ -199,9 +243,11 @@ export function AddTransactionForm({
   useEffect(() => {
     if (transactionResult?.success && !transactionLoading) {
       toast.success(
-        editMode
-          ? "Transaction updated successfully"
-          : "Transaction created successfully"
+        isTransferMode
+          ? "Transfer completed successfully"
+          : editMode
+            ? "Transaction updated successfully"
+            : "Transaction created successfully"
       );
       reset();
       router.refresh();
@@ -210,15 +256,19 @@ export function AddTransactionForm({
         router.push("/dashboard/transaction/create");
       }
     }
-  }, [editMode, onSuccess, reset, router, transactionLoading, transactionResult]);
+  }, [editMode, isTransferMode, onSuccess, reset, router, transactionLoading, transactionResult]);
 
   useEffect(() => {
-    const actionError = editMode ? updateTransactionError : createTransactionError;
+    const actionError = isTransferMode
+      ? transferError
+      : editMode
+        ? updateTransactionError
+        : createTransactionError;
 
     if (actionError) {
       toast.error(withDemoModeHint(actionError.message));
     }
-  }, [createTransactionError, editMode, updateTransactionError, withDemoModeHint]);
+  }, [createTransactionError, editMode, isTransferMode, transferError, updateTransactionError, withDemoModeHint]);
 
   const type = useWatch({ control, name: "type" });
   const amount = useWatch({ control, name: "amount" });
@@ -227,13 +277,15 @@ export function AddTransactionForm({
   const date = useWatch({ control, name: "date" });
   const category = useWatch({ control, name: "category" });
   const recurringInterval = useWatch({ control, name: "recurringInterval" });
+  const nextRecurringDate = useWatch({ control, name: "nextRecurringDate" });
   const selectedAccount = accounts.find((account) => account.id === accountId);
   const numericAmount = Number(amount || 0);
   const wouldOverdraw =
     type === "EXPENSE" &&
     Number.isFinite(numericAmount) &&
     numericAmount > Number(selectedAccount?.balance ?? 0);
-  const recurringPreview = getRecurringPreview(date, recurringInterval);
+  const recurringPreview =
+    nextRecurringDate ?? getRecurringPreview(date, recurringInterval);
 
   const [customCategories, setCustomCategories] = useState<CategoryOption[]>(() => {
     if (
@@ -254,15 +306,28 @@ export function AddTransactionForm({
   const [isAddingCustomCategory, setIsAddingCustomCategory] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState("");
   const [isSavingCategory, setIsSavingCategory] = useState(false);
+  const [deletedCustomKeys, setDeletedCustomKeys] = useState<string[]>([]);
+  const [isManagingCustomCategories, setIsManagingCustomCategories] = useState(false);
+  const [deletingCategoryKey, setDeletingCategoryKey] = useState<string | null>(null);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [nextRecurringDatePickerOpen, setNextRecurringDatePickerOpen] = useState(false);
 
   const allCategories = useMemo(
-    () => [...categories, ...customCategories],
-    [categories, customCategories]
+    () =>
+      [...categories, ...customCategories].filter(
+        (item) => !deletedCustomKeys.includes(`${item.type}:${item.id}`)
+      ),
+    [categories, customCategories, deletedCustomKeys]
   );
 
   const filteredCategories = useMemo(
     () => allCategories.filter((item) => item.type === type),
     [allCategories, type]
+  );
+
+  const customCategoriesForType = useMemo(
+    () => filteredCategories.filter((item) => item.isCustom),
+    [filteredCategories]
   );
 
   const handleAddCustomCategory = async () => {
@@ -309,8 +374,12 @@ export function AddTransactionForm({
         id: result.data.id,
         name: result.data.name,
         type: result.data.type,
+        isCustom: result.data.isCustom,
       };
 
+      setDeletedCustomKeys((prev) =>
+        prev.filter((key) => key !== `${savedCategory.type}:${savedCategory.id}`)
+      );
       setCustomCategories((prev) =>
         prev.some(
           (item) => item.id === savedCategory.id && item.type === savedCategory.type
@@ -331,8 +400,51 @@ export function AddTransactionForm({
     }
   };
 
+  const handleDeleteCustomCategory = async (item: CategoryOption) => {
+    if (demoMode) {
+      toast.info("Demo mode is read-only");
+      return;
+    }
+
+    const key = `${item.type}:${item.id}`;
+    if (deletingCategoryKey) {
+      return;
+    }
+
+    setDeletingCategoryKey(key);
+    try {
+      const result = await deleteUserCategory({
+        slug: item.id,
+        type: item.type,
+      });
+
+      if (!result.success) {
+        toast.error(result.error || "Failed to delete custom category");
+        return;
+      }
+
+      setDeletedCustomKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      setCustomCategories((prev) =>
+        prev.filter(
+          (custom) => !(custom.id === item.id && custom.type === item.type)
+        )
+      );
+      if (category === item.id) {
+        setValue("category", "", {
+          shouldDirty: true,
+          shouldValidate: true,
+        });
+      }
+      toast.success(`Deleted category "${item.name}"`);
+      router.refresh();
+    } finally {
+      setDeletingCategoryKey(null);
+    }
+  };
+
   useEffect(() => {
     if (
+      !isTransferMode &&
       category &&
       !filteredCategories.some((option) => option.id === category)
     ) {
@@ -341,7 +453,7 @@ export function AddTransactionForm({
         shouldValidate: true,
       });
     }
-  }, [category, filteredCategories, setValue]);
+  }, [category, filteredCategories, isTransferMode, setValue]);
 
   useEffect(() => {
     if (isRecurring && !recurringInterval) {
@@ -355,19 +467,42 @@ export function AddTransactionForm({
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="w-full min-w-0 space-y-6">
       {/* Receipt Scanner - Only show in create mode */}
-      {!editMode && !demoMode && <ReceiptScanner onScanComplete={handleScanComplete} />}
+      {!editMode && !demoMode && !isTransferMode && (
+        <ReceiptScanner onScanComplete={handleScanComplete} />
+      )}
 
       {/* Type */}
       <div className="space-y-2">
         <label className="text-sm font-medium">Type</label>
         <Select
           onValueChange={(value) => {
+            if (value === "TRANSFER") {
+              setIsTransferMode(true);
+              setValue("type", "EXPENSE", {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+              setValue("category", "account-transfer", {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+              setValue("isRecurring", false, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+              if (!toAccountId || toAccountId === accountId) {
+                const fallbackTo = accounts.find((ac) => ac.id !== accountId)?.id ?? "";
+                setToAccountId(fallbackTo);
+              }
+              return;
+            }
+            setIsTransferMode(false);
             setValue("type", value as TransactionFormValues["type"], {
               shouldDirty: true,
               shouldValidate: true,
             });
           }}
-          value={type}
+          value={isTransferMode ? "TRANSFER" : type}
           disabled={demoMode}
         >
           <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
@@ -376,6 +511,9 @@ export function AddTransactionForm({
           <SelectContent>
             <SelectItem value="EXPENSE">Expense</SelectItem>
             <SelectItem value="INCOME">Income</SelectItem>
+            {!editMode && accounts.length >= 2 ? (
+              <SelectItem value="TRANSFER">Transfer (Between Accounts)</SelectItem>
+            ) : null}
           </SelectContent>
         </Select>
         {errors.type && (
@@ -400,20 +538,28 @@ export function AddTransactionForm({
           )}
           {wouldOverdraw ? (
             <p className="text-xs leading-5 text-amber-700">
-              This expense exceeds the selected account balance. You can still save it if overdraft tracking is intentional.
+              {isTransferMode
+                ? "This transfer exceeds the source account balance."
+                : "This expense exceeds the selected account balance. You can still save it if overdraft tracking is intentional."}
             </p>
           ) : null}
         </div>
 
         <div className="space-y-2">
-          <label className="text-sm font-medium">Account</label>
+          <label className="text-sm font-medium">
+            {isTransferMode ? "From Account" : "Account"}
+          </label>
           <Select
-            onValueChange={(value) =>
+            onValueChange={(value) => {
               setValue("accountId", value, {
                 shouldDirty: true,
                 shouldValidate: true,
-              })
-            }
+              });
+              if (isTransferMode && value === toAccountId) {
+                const nextTo = accounts.find((ac) => ac.id !== value)?.id ?? "";
+                setToAccountId(nextTo);
+              }
+            }}
             value={accountId}
             disabled={demoMode}
           >
@@ -426,7 +572,7 @@ export function AddTransactionForm({
                   {account.name} ({formatCurrency(account.balance)})
                 </SelectItem>
               ))}
-              {!demoMode ? (
+              {!demoMode && !isTransferMode ? (
                 <CreateAccountDrawer>
                   <Button
                     variant="ghost"
@@ -444,19 +590,65 @@ export function AddTransactionForm({
         </div>
       </div>
 
+      {/* Destination Account (Transfer Mode) */}
+      {isTransferMode ? (
+        <div className="space-y-2">
+          <label className="text-sm font-medium">To Account (e.g. Cash / Savings)</label>
+          <Select
+            onValueChange={setToAccountId}
+            value={toAccountId}
+            disabled={demoMode}
+          >
+            <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
+              <SelectValue placeholder="Select destination account" />
+            </SelectTrigger>
+            <SelectContent>
+              {accounts
+                .filter((account) => account.id !== accountId)
+                .map((account) => (
+                  <SelectItem key={account.id} value={account.id}>
+                    {account.name} ({formatCurrency(account.balance)})
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+
       {/* Category */}
+      {!isTransferMode ? (
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <label className="text-sm font-medium">Category</label>
           {!demoMode && !isAddingCustomCategory ? (
-            <button
-              type="button"
-              onClick={() => setIsAddingCustomCategory(true)}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-violet-700 transition hover:bg-violet-50 hover:text-violet-900"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Custom
-            </button>
+            <div className="flex items-center gap-1">
+              {customCategoriesForType.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setIsManagingCustomCategories((prev) => !prev)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium transition",
+                    isManagingCustomCategories
+                      ? "bg-rose-50 text-rose-700"
+                      : "text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                  )}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  {isManagingCustomCategories ? "Done" : "Delete Custom"}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsManagingCustomCategories(false);
+                  setIsAddingCustomCategory(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium text-violet-700 transition hover:bg-violet-50 hover:text-violet-900"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Custom
+              </button>
+            </div>
           ) : null}
         </div>
         {isAddingCustomCategory ? (
@@ -534,46 +726,111 @@ export function AddTransactionForm({
             </SelectContent>
           </Select>
         )}
+        {!demoMode && isManagingCustomCategories && customCategoriesForType.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-violet-100 bg-violet-50/40 p-2.5">
+            {customCategoriesForType.map((item) => {
+              const key = `${item.type}:${item.id}`;
+              const isDeleting = deletingCategoryKey === key;
+              return (
+                <span
+                  key={key}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 shadow-2xs"
+                >
+                  <span>{item.name}</span>
+                  <button
+                    type="button"
+                    disabled={Boolean(deletingCategoryKey)}
+                    onClick={() => void handleDeleteCustomCategory(item)}
+                    className="rounded-sm p-0.5 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                    aria-label={`Delete ${item.name}`}
+                  >
+                    {isDeleting ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <X className="h-3 w-3" />
+                    )}
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
         {errors.category && (
           <p className="text-sm text-red-500">{errors.category.message}</p>
         )}
       </div>
+      ) : null}
 
-      {/* Date */}
+      {/* Date & Time */}
       <div className="space-y-2">
-        <label className="text-sm font-medium">Date</label>
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button
-              variant="outline"
-              className={cn(
-                "min-h-12 w-full rounded-xl border-violet-100 pl-3 text-left font-normal transition duration-300 hover:border-violet-200 hover:bg-violet-50/30 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10",
-                !date && "text-muted-foreground"
-              )}
-              disabled={demoMode}
-            >
-              {date ? format(date, "PPP") : <span>Pick a date</span>}
-              <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent className="w-auto p-0" align="start">
-            <Calendar
-              mode="single"
-              selected={date}
-              onSelect={(date) => {
-                if (date) {
-                  setValue("date", date, {
-                    shouldDirty: true,
-                    shouldValidate: true,
-                  });
+        <label className="text-sm font-medium">Date &amp; Time</label>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_9.5rem]">
+          <Popover open={datePickerOpen} onOpenChange={setDatePickerOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                className={cn(
+                  "min-h-12 w-full rounded-xl border-violet-100 pl-3 text-left font-normal transition duration-300 hover:border-violet-200 hover:bg-violet-50/30 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10",
+                  !date && "text-muted-foreground"
+                )}
+                disabled={demoMode}
+              >
+                {date ? format(date, "PPP") : <span>Pick a date</span>}
+                <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-auto p-0" align="start">
+              <Calendar
+                mode="single"
+                selected={date}
+                onSelect={(selectedDate) => {
+                  if (selectedDate) {
+                    const nextDate = new Date(selectedDate);
+                    if (date) {
+                      nextDate.setHours(
+                        date.getHours(),
+                        date.getMinutes(),
+                        date.getSeconds(),
+                        date.getMilliseconds()
+                      );
+                    }
+                    setValue("date", nextDate, {
+                      shouldDirty: true,
+                      shouldValidate: true,
+                    });
+                    setDatePickerOpen(false);
+                  }
+                }}
+                disabled={(calendarDate) =>
+                  calendarDate > new Date() || calendarDate < new Date("1900-01-01")
                 }
-              }}
-              disabled={(date) =>
-                date > new Date() || date < new Date("1900-01-01")
+              />
+            </PopoverContent>
+          </Popover>
+
+          <Input
+            type="time"
+            aria-label="Transaction time"
+            value={date ? format(date, "HH:mm") : ""}
+            onChange={(e) => {
+              const [hoursStr, minutesStr] = e.target.value.split(":");
+              const hours = Number(hoursStr);
+              const minutes = Number(minutesStr);
+              if (!Number.isFinite(hours) || !Number.isFinite(minutes)) {
+                return;
               }
-            />
-          </PopoverContent>
-        </Popover>
+              const nextDate = date ? new Date(date) : new Date();
+              nextDate.setHours(hours, minutes, 0, 0);
+              setValue("date", nextDate, {
+                shouldDirty: true,
+                shouldValidate: true,
+              });
+            }}
+            disabled={demoMode}
+            className="min-h-12 rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10"
+          />
+        </div>
         {errors.date && (
           <p className="text-sm text-red-500">{errors.date.message}</p>
         )}
@@ -594,6 +851,7 @@ export function AddTransactionForm({
       </div>
 
       {/* Recurring Toggle */}
+      {!isTransferMode ? (
       <div className="flex min-w-0 flex-col gap-3 rounded-2xl border border-violet-100 p-4 transition duration-300 hover:shadow-[0_14px_30px_-22px_rgba(109,40,217,0.16)] min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
         <div className="min-w-0 space-y-0.5">
           <label className="text-base font-medium">Recurring Transaction</label>
@@ -614,57 +872,161 @@ export function AddTransactionForm({
                 shouldDirty: true,
                 shouldValidate: true,
               });
-            } else if (!getValues("recurringInterval")) {
-              setValue("recurringInterval", "DAILY", {
+              setValue("nextRecurringDate", null, {
                 shouldDirty: true,
                 shouldValidate: true,
               });
+            } else {
+              const nextInterval = getValues("recurringInterval") ?? "DAILY";
+              if (!getValues("recurringInterval")) {
+                setValue("recurringInterval", nextInterval, {
+                  shouldDirty: true,
+                  shouldValidate: true,
+                });
+              }
+              if (!getValues("nextRecurringDate")) {
+                const defaultNext = getRecurringPreview(getValues("date"), nextInterval);
+                if (defaultNext) {
+                  setValue("nextRecurringDate", defaultNext, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  });
+                }
+              }
             }
           }}
           disabled={demoMode}
         />
       </div>
+      ) : null}
 
-      {/* Recurring Interval */}
-      {isRecurring && (
-        <div className="space-y-2">
-          <label className="text-sm font-medium">Recurring Interval</label>
-          <Select
-            onValueChange={(value) =>
-              setValue(
-                "recurringInterval",
-                value as TransactionFormValues["recurringInterval"],
-                {
+      {/* Recurring Interval & Next Date/Time */}
+      {!isTransferMode && isRecurring && (
+        <div className="space-y-3">
+          <div className="space-y-2">
+            <label className="text-sm font-medium">Recurring Interval</label>
+            <Select
+              onValueChange={(value) => {
+                const interval = value as TransactionFormValues["recurringInterval"];
+                setValue("recurringInterval", interval, {
                   shouldDirty: true,
                   shouldValidate: true,
+                });
+                const computedNext = getRecurringPreview(getValues("date"), interval);
+                if (computedNext) {
+                  setValue("nextRecurringDate", computedNext, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  });
                 }
-              )
-            }
-            value={recurringInterval}
-            disabled={demoMode}
-          >
-            <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
-              <SelectValue placeholder="Select interval" />
-            </SelectTrigger>
-            <SelectContent
-              position="popper"
-              sideOffset={8}
-              className="z-[140] overflow-hidden rounded-xl border border-violet-100 bg-white/98 shadow-[0_24px_56px_-28px_rgba(15,23,42,0.3)] backdrop-blur-xl"
+              }}
+              value={recurringInterval}
+              disabled={demoMode}
             >
-              <SelectItem value="DAILY">Daily</SelectItem>
-              <SelectItem value="WEEKLY">Weekly</SelectItem>
-              <SelectItem value="MONTHLY">Monthly</SelectItem>
-              <SelectItem value="YEARLY">Yearly</SelectItem>
-            </SelectContent>
-          </Select>
-          {errors.recurringInterval && (
-            <p className="text-sm text-red-500">
-              {errors.recurringInterval.message}
-            </p>
-          )}
+              <SelectTrigger className="min-h-12 w-full rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10">
+                <SelectValue placeholder="Select interval" />
+              </SelectTrigger>
+              <SelectContent
+                position="popper"
+                sideOffset={8}
+                className="z-[140] overflow-hidden rounded-xl border border-violet-100 bg-white/98 shadow-[0_24px_56px_-28px_rgba(15,23,42,0.3)] backdrop-blur-xl"
+              >
+                <SelectItem value="DAILY">Daily</SelectItem>
+                <SelectItem value="WEEKLY">Weekly</SelectItem>
+                <SelectItem value="MONTHLY">Monthly</SelectItem>
+                <SelectItem value="YEARLY">Yearly</SelectItem>
+              </SelectContent>
+            </Select>
+            {errors.recurringInterval && (
+              <p className="text-sm text-red-500">
+                {errors.recurringInterval.message}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-medium">Next Recurring Date &amp; Time</label>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[1fr_9.5rem]">
+              <Popover
+                open={nextRecurringDatePickerOpen}
+                onOpenChange={setNextRecurringDatePickerOpen}
+              >
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={cn(
+                      "min-h-12 w-full rounded-xl border-violet-100 pl-3 text-left font-normal transition duration-300 hover:border-violet-200 hover:bg-violet-50/30 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10",
+                      !recurringPreview && "text-muted-foreground"
+                    )}
+                    disabled={demoMode}
+                  >
+                    {recurringPreview ? (
+                      format(recurringPreview, "PPP")
+                    ) : (
+                      <span>Pick next date</span>
+                    )}
+                    <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-0" align="start">
+                  <Calendar
+                    mode="single"
+                    selected={recurringPreview ?? undefined}
+                    onSelect={(selectedDate) => {
+                      if (selectedDate) {
+                        const baseTime = recurringPreview ?? date ?? new Date();
+                        const nextDate = new Date(selectedDate);
+                        nextDate.setHours(
+                          baseTime.getHours(),
+                          baseTime.getMinutes(),
+                          0,
+                          0
+                        );
+                        setValue("nextRecurringDate", nextDate, {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        });
+                        setNextRecurringDatePickerOpen(false);
+                      }
+                    }}
+                    disabled={(calendarDate) => calendarDate < new Date("1900-01-01")}
+                  />
+                </PopoverContent>
+              </Popover>
+
+              <Input
+                type="time"
+                aria-label="Next recurring time"
+                value={recurringPreview ? format(recurringPreview, "HH:mm") : ""}
+                onChange={(e) => {
+                  const [hoursStr, minutesStr] = e.target.value.split(":");
+                  const hours = Number(hoursStr);
+                  const minutes = Number(minutesStr);
+                  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) {
+                    return;
+                  }
+                  const nextDate = recurringPreview
+                    ? new Date(recurringPreview)
+                    : new Date();
+                  nextDate.setHours(hours, minutes, 0, 0);
+                  setValue("nextRecurringDate", nextDate, {
+                    shouldDirty: true,
+                    shouldValidate: true,
+                  });
+                }}
+                disabled={demoMode}
+                className="min-h-12 rounded-xl border-violet-100 transition duration-300 hover:border-violet-200 hover:shadow-[0_12px_28px_-20px_rgba(109,40,217,0.18)] sm:min-h-10"
+              />
+            </div>
+          </div>
+
           {recurringPreview ? (
             <p className="rounded-lg border border-violet-100 bg-violet-50 px-3 py-2 text-xs text-violet-900">
-              Next scheduled transaction: <span className="font-semibold">{format(recurringPreview, "PPP")}</span>
+              Next scheduled transaction:{" "}
+              <span className="font-semibold">
+                {format(recurringPreview, "PPP · p")}
+              </span>
             </p>
           ) : null}
         </div>
@@ -683,15 +1045,29 @@ export function AddTransactionForm({
         <Button
           type="submit"
           className="min-h-12 w-full rounded-xl bg-slate-950 shadow-[0_16px_34px_-18px_rgba(15,23,42,0.75)] transition duration-300 hover:bg-slate-900 hover:shadow-[0_20px_42px_-18px_rgba(109,40,217,0.55)] sm:min-h-10"
-          disabled={transactionLoading || demoMode}
+          disabled={
+            transactionLoading ||
+            demoMode ||
+            (isTransferMode &&
+              (!numericAmount ||
+                numericAmount > Number(selectedAccount?.balance ?? 0) ||
+                !toAccountId ||
+                toAccountId === accountId))
+          }
         >
           {transactionLoading ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              {editMode ? "Updating..." : "Creating..."}
+              {isTransferMode
+                ? "Transferring..."
+                : editMode
+                  ? "Updating..."
+                  : "Creating..."}
             </>
           ) : demoMode ? (
             "Read-Only Demo"
+          ) : isTransferMode ? (
+            "Transfer Funds"
           ) : editMode ? (
             "Update Transaction"
           ) : (

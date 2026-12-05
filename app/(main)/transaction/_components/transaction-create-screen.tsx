@@ -88,6 +88,7 @@ export async function TransactionCreateScreen({
     id: category.id,
     name: category.name,
     type: category.type,
+    isCustom: Boolean(category.isCustom),
   }));
 
   const initialData = transactionToEdit
@@ -101,6 +102,7 @@ export async function TransactionCreateScreen({
         date: transactionToEdit.date.toISOString(),
         isRecurring: transactionToEdit.isRecurring,
         recurringInterval: transactionToEdit.recurringInterval,
+        nextRecurringDate: transactionToEdit.nextRecurringDate?.toISOString() ?? null,
       }
     : null;
 

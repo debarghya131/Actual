@@ -25,7 +25,7 @@ type DashboardOverviewClientProps = {
   accounts: {
     id: string;
     name: string;
-    type: "CURRENT" | "SAVINGS";
+    type: "CURRENT" | "SAVINGS" | "CASH";
     balance: number;
     isDefault: boolean;
   }[];

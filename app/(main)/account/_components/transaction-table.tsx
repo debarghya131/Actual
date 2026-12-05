@@ -324,7 +324,7 @@ export function TransactionTable({
 
   const handleExportCsv = () => {
     const rows = filteredAndSortedTransactions.map((transaction) => [
-      format(new Date(transaction.date), "yyyy-MM-dd"),
+      format(new Date(transaction.date), "yyyy-MM-dd HH:mm"),
       transaction.type,
       transaction.status ?? "COMPLETED",
       transaction.description ?? "",
@@ -560,7 +560,7 @@ export function TransactionTable({
                       {transaction.description || "Untitled Transaction"}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {format(new Date(transaction.date), "PP")}
+                      {format(new Date(transaction.date), "PP · p")}
                     </p>
                   </div>
 
@@ -712,7 +712,12 @@ export function TransactionTable({
                         disabled={demoMode}
                       />
                     </TableCell>
-                    <TableCell>{format(new Date(transaction.date), "PP")}</TableCell>
+                    <TableCell>
+                      <div>{format(new Date(transaction.date), "PP")}</div>
+                      <div className="text-xs text-slate-400">
+                        {format(new Date(transaction.date), "p")}
+                      </div>
+                    </TableCell>
                     <TableCell>{transaction.description}</TableCell>
                     <TableCell className="capitalize">
                       <span
@@ -756,7 +761,7 @@ export function TransactionTable({
                                 <div className="font-medium">Next Date:</div>
                                 <div>
                                   {transaction.nextRecurringDate
-                                    ? format(new Date(transaction.nextRecurringDate), "PPP")
+                                    ? format(new Date(transaction.nextRecurringDate), "PPP · p")
                                     : "Not scheduled"}
                                 </div>
                               </div>
